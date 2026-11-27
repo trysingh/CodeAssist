@@ -120,6 +120,16 @@
         return !!s.hiddenSince && nowMs - s.hiddenSince > STALL_MS && nowMs - (s.lastAlive || 0) > STALL_MS;
     }
 
+    /** What the page shows. s: {repo (chosen, '' = none), listening, paused, itemCount (questions + responses + actions + alerts), blockingError (mic / speech problem while off)}.
+        setup = nothing chosen | paused | listening (nothing yet) | active (listening and items) | error (off because something blocks the mic) | ready. */
+    function uiState(s) {
+        const v = s || {};
+        if (!v.repo) return 'setup';
+        if (v.paused && !v.listening) return 'paused';
+        if (v.listening) return v.itemCount > 0 ? 'active' : 'listening';
+        return v.blockingError ? 'error' : 'ready';
+    }
+
     let seq = 0;
     const uid = (nowMs) => (nowMs || Date.now()).toString(36) + (++seq).toString(36);
 
@@ -877,7 +887,7 @@
     }
 
     const pure = { normalizeKey, isQuestionLike, shouldAnalyze, mergeAnalysis, sessionToMarkdown, errorToBanner, newSession, encodeWav, rms, listMics, resolveMic, micConstraints,
-                   attentionSettings, attentionDue, attentionLabel, isLowContent, updateTopicState, callBudget, isStalled, ATTENTION_DEFAULTS, ANALYZE_GAP_MS, ANALYZE_MIN_CHARS,
+                   attentionSettings, attentionDue, attentionLabel, isLowContent, updateTopicState, callBudget, isStalled, uiState, ATTENTION_DEFAULTS, ANALYZE_GAP_MS, ANALYZE_MIN_CHARS,
                    toSpeakable, splitForSpeech, capSpeech, enqueueSpeech, isEcho, pickVoice, voiceSettings, isEmptySession,
                    parseMarkdown, parseInline, renderMarkdownInto, renderInlineInto, safeHref, shortUrl };
 
@@ -889,7 +899,7 @@
     const icons = () => { try { if (root.lucide) root.lucide.createIcons(); } catch (_) { /* icons are decoration */ } };
 
     /* ---- persistence: localStorage (crag.* JSON, like the main page) with the crag_listen_prefs cookie as a fallback */
-    const PREF_KEYS = ['runner', 'listen.repo', 'listen.web', 'listen.theme', 'listen.tts', 'listen.sound', 'listen.mic', 'listen.attention', 'listen.voice'];
+    const PREF_KEYS = ['runner', 'listen.repo', 'listen.web', 'listen.theme', 'listen.tts', 'listen.sound', 'listen.mic', 'listen.attention', 'listen.voice', 'listen.ui'];
     const cookiePrefs = () => { try { const m = document.cookie.match(/(?:^|; )crag_listen_prefs=([^;]*)/); return m ? JSON.parse(decodeURIComponent(m[1])) || {} : {}; } catch (_) { return {}; } };
     const LS = {
         get(k, d) {
@@ -909,7 +919,7 @@
     const L = {
         listening: false, mode: 'browser', cfg: {}, repos: [], runners: [], defaultRunner: '', runner: LS.get('runner', ''), repo: LS.get('listen.repo', ''), web: LS.get('listen.web', 'auto'),
         session: null, pending: '', overlap: '', lastAnalyzeAt: 0, questionPending: false, inFlight: false, queued: false, fails: 0, retryAt: 0, startedAt: 0,
-        recog: null, recogStart: 0, quickFails: 0, stream: null, ctx: null, proc: null, node: null, meterTimer: null, level: 0, upload: Promise.resolve(), hiddenTimer: null,
+        choosing: false, recog: null, recogStart: 0, quickFails: 0, stream: null, ctx: null, proc: null, node: null, meterTimer: null, level: 0, upload: Promise.resolve(), hiddenTimer: null,
         banners: {}, interim: '', spoken: new Set(),
         mic: { id: '', label: '' }, mics: [], micPerm: false, micRestored: false, micOp: Promise.resolve(), micBrowserNoted: false, lostBusy: false,
         attn: attentionSettings(LS.get('listen.attention', null)), ot: { offTopic: false, streak: 0 }, calls: (() => { const v = LS.get('listen.calls', []), now = Date.now(); return Array.isArray(v) ? v.filter(t => typeof t === 'number' && now - t >= 0 && now - t < HOUR_MS) : []; })(),
@@ -947,7 +957,15 @@
 
     /* ---- small DOM helpers (textContent only) */
     function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
-    function icon(name) { const i = document.createElement('i'); i.setAttribute('data-lucide', name); i.className = 'w-3.5 h-3.5'; return i; }
+    /* text/emoji fallback sits inside the <i>; lucide replaces the whole element, so it only shows when the icon CDN is unreachable */
+    const ICON_FB = { 'arrow-left': '\u2190', ear: '\u{1F442}', history: '\u{1F550}', settings: '\u2699', 'sun-moon': '\u263E', mic: '\u{1F3A4}', square: '\u25A0', sparkles: '\u2726', send: '\u27A4',
+        info: '\u24D8', x: '\u2715', 'folder-git-2': '\u{1F4C1}', 'triangle-alert': '\u26A0', 'help-circle': '?', 'message-square-reply': '\u2713', 'clipboard-list': '\u2630', flag: '\u2691',
+        loader: '\u25CC', 'volume-2': '\u{1F50A}', bell: '\u{1F514}', download: '\u2193', 'file-plus': '+', captions: '\u25A4', 'chevron-down': '\u25BE', 'message-circle-off': '\u2715',
+        'wifi-off': '\u2301', 'mic-off': '\u{1F507}', gauge: '\u25D4' };
+    function icon(name, cls) {
+        const i = document.createElement('i'); i.setAttribute('data-lucide', name); i.className = 'ls-ico' + (cls ? ' ' + cls : ''); i.setAttribute('aria-hidden', 'true');
+        i.appendChild(el('span', '', ICON_FB[name] || '\u2022')); return i;
+    }
     const MD = { onInteract: () => touch(true), copy: t => copyText(t) };      // links and code Copy buttons count as presence
     function mdBox(cls, text) { const b = el('div', cls); renderMarkdownInto(b, text, MD); return b; }
     function btn(label, onClick, cls) { const b = el('button', cls || 'ls-btn', label); b.type = 'button'; b.addEventListener('click', safe('click', onClick)); return b; }
@@ -964,9 +982,56 @@
         const cp = L.session && L.session.checkpoints.find(c => c.kind !== 'event');
         $('st-checkpoint').textContent = (cp ? fmtTime(cp.ts) : 'none yet') + (L.lastAnalyzeAt && (!cp || L.lastAnalyzeAt - cp.ts > 1000) ? ' · checked ' + fmtTime(L.lastAnalyzeAt) : '');
         $('repo-select').classList.toggle('ls-need', !L.repo);
-        updateAttnStrip();
+        const rc = $('repo-chip-text'); if (rc) rc.textContent = L.repo ? repoLabel() : 'Choose';
+        updateGroupValues(); updateAttnStrip(); applyUiState();
     }
-    function setConn(text) { $('st-conn').textContent = text; }
+    function setConn(text) { $('st-conn').textContent = text; updateWarnings(); }
+
+    /* ---- state-driven layout: ONE attribute on <body> (data-state) decides what is visible; CSS does the rest (see listen.css) */
+    const BLOCKING = ['mic-denied', 'mic-lost', 'insecure-origin', 'no-speech-api', 'sr-stuck', 'sr-network', 'runner-unconfigured'];
+    const MIC_PROBLEMS = ['mic-denied', 'mic-lost', 'insecure-origin', 'no-speech-api', 'sr-stuck', 'sr-network'];
+    const itemCount = () => (L.session ? ['questions', 'responses', 'actions', 'alerts'].reduce((n, k) => n + (L.session[k] || []).length, 0) : 0);
+    const uiNow = () => uiState({ repo: L.choosing ? '' : L.repo, listening: L.listening, paused: L.att.paused, itemCount: itemCount(), blockingError: BLOCKING.some(id => !!L.banners[id]) });
+    function announce(text) { const e = $('sr-status'); if (!e) return; e.textContent = ''; setTimeout(() => { e.textContent = text; }, 60); }
+    function updatePill() {
+        const pill = $('status-pill'), txt = $('status-text'); if (!pill || !txt) return;
+        const st = document.body.dataset.state, secs = Math.max(0, Math.floor((Date.now() - analyzeStart) / 1000));
+        let mode = L.listening ? 'listening' : (st === 'paused' ? 'paused' : (st === 'error' ? 'error' : 'off')), label = { listening: 'LISTENING', paused: 'PAUSED', error: 'OFF', off: 'OFF' }[mode];
+        if (L.inFlight) { mode = 'analyzing'; label = 'ANALYZING\u2026 ' + secs + 's'; }
+        pill.dataset.mode = mode; txt.textContent = label;
+    }
+    function applyUiState() {
+        try {
+            const st = uiNow(), d = document.body.dataset, n = itemCount();
+            d.state = st; d.offtopic = L.ot.offTopic ? '1' : '0'; d.reading = (S && S.cur) ? '1' : '0'; d.analyzing = L.inFlight ? '1' : '0'; d.items = n ? '1' : '0'; d.choosing = L.choosing ? '1' : '0';
+            updatePill(); updateWarnings();
+        } catch (e) { warn('ui-state', e); }
+    }
+    /* warning-level problems surface as chips next to the status pill (offline, hourly cap, mic not available); off-topic is the static #offtopic-chip */
+    let warnSig = '';
+    function updateWarnings() {
+        const host = $('warn-chips'); if (!host) return;
+        const list = [], b = callBudget(L.calls, Date.now(), L.attn.maxCallsPerHour);
+        if (navigator.onLine === false) list.push(['offline', 'wifi-off', 'Offline']);
+        if (b.state === 'warn') list.push(['calls', 'gauge', 'Analyses ' + b.count + '/' + b.max]);
+        else if (b.state === 'reached') list.push(['calls-max', 'gauge', 'Analysis limit reached']);
+        if (MIC_PROBLEMS.some(id => !!L.banners[id])) list.push(['mic', 'mic-off', 'Microphone not available']);
+        const sig = list.map(x => x[0] + ':' + x[2]).join('|');
+        if (sig !== warnSig) {
+            warnSig = sig;
+            host.querySelectorAll('.ls-dyn').forEach(e => e.remove());
+            const anchor = $('offtopic-chip');
+            list.forEach(([, ico, text]) => { const c = el('span', 'ls-chip ls-chip-warn ls-dyn'); c.appendChild(icon(ico)); c.appendChild(el('span', '', text)); host.insertBefore(c, anchor); });
+            icons();
+        }
+        document.body.dataset.warn = (list.length || L.ot.offTopic) ? '1' : '0';
+    }
+    function updateGroupValues() {
+        const set = (id, t) => { const e = $(id); if (e) e.textContent = t; };
+        set('gv-answer', L.repo ? repoLabel() : 'Not chosen'); set('gv-engine', runnerLabel()); set('gv-web', L.web === 'on' ? 'On' : (L.web === 'off' ? 'Off' : 'Auto'));
+        set('gv-mic', micLabel()); set('gv-sound', soundOn() ? 'On' : 'Off'); set('gv-tts', $('tts-toggle') && $('tts-toggle').checked ? 'On' : 'Off');
+        set('gv-theme', document.documentElement.classList.contains('dark') ? 'Dark' : 'Light');
+    }
 
     /* ---- audible cues (Web Audio tones; no files, no network). A distinct pattern per kind so it is recognisable without looking:
        q = two rising notes, r = one soft note, a = two equal notes, x / error banner = three urgent falling notes, on = rising sweep, off = falling sweep.
@@ -997,21 +1062,27 @@
     function toast(kind, text, ms) {
         if (kind === 'q' || kind === 'r' || kind === 'x') cue(kind);
         const host = $(kind === 'x' ? 'toasts-alert' : 'toasts');
+        const small = !!(root.matchMedia && root.matchMedia('(max-width: 639px)').matches);      // phones: one compact toast at a time (the newest); older ones live on in their sections
+        if (small) ['toasts', 'toasts-alert'].forEach(id => { const h = $(id); while (h.firstChild) h.removeChild(h.firstChild); });
         const t = el('div', 'ls-toast ls-' + kind); renderInlineInto(t, text, MD);
         host.appendChild(t);
         while (host.children.length > 4) host.removeChild(host.firstChild);
-        setTimeout(() => { try { t.remove(); } catch (_) { /* gone */ } }, ms || 6000);
+        const dismiss = () => { try { t.remove(); } catch (_) { /* gone */ } };
+        t.addEventListener('click', dismiss);
+        let x0 = null; t.addEventListener('touchstart', e => { x0 = e.touches[0].clientX; }, { passive: true });
+        t.addEventListener('touchend', e => { if (x0 !== null && Math.abs(e.changedTouches[0].clientX - x0) > 40) dismiss(); x0 = null; }, { passive: true });
+        setTimeout(dismiss, small ? (kind === 'x' ? 8000 : Math.min(ms || 4000, 4000)) : (ms || 6000));
     }
 
     const BANNER_ACTIONS = {
         retry: ['Retry now', () => { L.retryAt = 0; clearBanner('server-unreachable'); analyze('retry'); }],
-        retry_mic: ['Retry microphone', () => { clearBanner('mic-denied'); clearBanner('mic-lost'); start(); }],
+        retry_mic: ['Try the microphone again', () => { clearBanner('mic-denied'); clearBanner('mic-lost'); start(); }],
         restart_listening: ['Restart listening', () => { clearBanner('sr-stuck'); clearBanner('sr-network'); clearBanner('tab-hidden'); L.quickFails = 0; start(); }],
         use_server_mode: ['Use server speech', () => { if (L.cfg && L.cfg.enabled) { L.cfg.mode = 'server'; clearBanner('no-speech-api'); clearBanner('sr-stuck'); clearBanner('sr-network'); start(); } else toast('a', 'Server speech-to-text is not configured (STT_PROVIDER). Use Chrome or Edge.'); }],
         default_runner: ['Switch to default runner', () => { setRunner(''); ['runner', 'runner-unconfigured', 'quota', 'auth'].forEach(clearBanner); analyze('retry'); }],
-        change_runner: ['Change runner', () => { const s = $('runner-select'); s.focus(); try { s.showPicker && s.showPicker(); } catch (_) { /* focus is enough */ } }],
-        focus_repo: ['Choose repository', () => { const s = $('repo-select'); s.focus(); try { s.showPicker && s.showPicker(); } catch (_) { /* focus is enough */ } }],
-        pick_mic: ['Choose microphone', () => { const s = $('mic-select'); s.focus(); try { s.showPicker && s.showPicker(); } catch (_) { /* focus is enough */ } }],
+        change_runner: ['Change AI engine', () => openFieldInSettings('engine', 'runner-select')],
+        focus_repo: ['Choose repository', () => { if (L.listening) openFieldInSettings('answer', 'repo-select'); else openChooser(); }],
+        pick_mic: ['Choose microphone', () => openFieldInSettings('mic', 'mic-select')],
         copy_https: ['Copy https address', () => { const u = 'https://' + location.host + location.pathname; try { navigator.clipboard.writeText(u).then(() => toast('c', 'Copied ' + u), () => toast('a', u)); } catch (_) { toast('a', u); } }],
         reload_lists: ['Reload', () => { clearBanner('lists-failed'); loadLists(); }],
         resume_listening: ['Resume listening', () => { ['stalled', 'tab-hidden', 'sr-stuck', 'sr-network'].forEach(clearBanner); L.quickFails = 0; stop(true).then(() => start()); }],
@@ -1019,21 +1090,23 @@
         analyze_now: ['Analyze now', () => analyze('manual')],
     };
 
-    function clearBanner(id) { const b = L.banners[id]; if (b) { try { b.remove(); } catch (_) { /* gone */ } delete L.banners[id]; } }
+    function clearBanner(id) { const b = L.banners[id]; if (b) { try { b.remove(); } catch (_) { /* gone */ } delete L.banners[id]; applyUiState(); } }
     function showBanner(spec) {
         const isNew = !L.banners[spec.id];
         clearBanner(spec.id);
         if (isNew && spec.level !== 'info') cue('x');
         const box = el('div', 'ls-banner' + (spec.level === 'warn' ? ' ls-warn' : spec.level === 'info' ? ' ls-info' : ''));
         box.setAttribute('role', spec.level === 'info' ? 'status' : 'alert');
-        box.appendChild(icon(spec.level === 'info' ? 'info' : 'triangle-alert'));
-        box.appendChild(el('span', 'ls-banner-title', spec.title));
-        box.appendChild(el('span', 'ls-banner-msg', spec.message));
-        (spec.actions || []).forEach((a, i) => { const d = BANNER_ACTIONS[a]; if (d) box.appendChild(btn(d[0], d[1], 'ls-btn' + (i === 0 ? ' ls-btn-primary' : ''))); });
-        box.appendChild(btn('Dismiss', () => clearBanner(spec.id)));
+        const head = el('div', 'ls-banner-head'); head.appendChild(icon(spec.level === 'info' ? 'info' : 'triangle-alert')); head.appendChild(el('span', 'ls-banner-title', spec.title));
+        box.appendChild(head);
+        box.appendChild(el('p', 'ls-banner-msg', spec.message));
+        const acts = el('div', 'ls-banner-actions');
+        (spec.actions || []).forEach((a, i) => { const d = BANNER_ACTIONS[a]; if (d) acts.appendChild(btn(d[0], d[1], 'ls-btn' + (i === 0 ? ' ls-btn-primary' : ''))); });
+        acts.appendChild(btn('Dismiss', () => clearBanner(spec.id), 'ls-btn ls-btn-quiet'));
+        box.appendChild(acts);
         $('banners').appendChild(box);
         L.banners[spec.id] = box;
-        icons();
+        icons(); applyUiState();
         // keep it viewable later: log once per minute per kind into the Alerts panel
         const now = Date.now(), last = (showBanner.logged = showBanner.logged || {})[spec.id] || 0;
         if (spec.level !== 'info' && now - last > 60000 && L.session) {
@@ -1059,6 +1132,12 @@
         const list = $('list-' + kind), items = (L.session && L.session[kind]) || [], P = PANEL[kind], fresh = new Set(newIds || []);
         $('cnt-' + kind).textContent = String(items.length);
         list.textContent = '';
+        const sec = $('p-' + kind);
+        if (sec && kind !== 'checkpoints') {      // empty sections stay out of sight and animate in when the first item arrives
+            const was = sec.hidden; sec.hidden = !items.length;
+            if (was && items.length && fresh.size) { sec.classList.add('ls-enter'); setTimeout(() => sec.classList.remove('ls-enter'), 900); }
+            applyUiState();
+        }
         if (!items.length) { list.appendChild(el('p', 'ls-empty', 'Nothing yet.')); return; }
         items.forEach(it => {
             const label = cardLabel(kind, it);
@@ -1085,6 +1164,15 @@
     function renderTranscript() {
         const box = $('transcript'), lines = (L.session && L.session.transcript) || [];
         $('cnt-transcript').textContent = String(lines.length);
+        const tw = $('p-transcript'); if (tw) tw.hidden = !lines.length;
+        const cap = $('live-caption');
+        if (cap) {
+            const last = lines.slice(-2).map(t => t.text).join(' ');
+            cap.textContent = ''; cap.classList.toggle('ls-cap-empty', !last && !L.interim);
+            if (last) cap.appendChild(document.createTextNode(last));
+            if (L.interim) cap.appendChild(el('span', 'ls-interim', (last ? ' ' : '') + L.interim));
+            if (!last && !L.interim) cap.textContent = 'Waiting for speech\u2026';
+        }
         const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
         box.textContent = '';
         lines.slice(-60).forEach(t => { const p = el('p'); p.appendChild(el('span', 'ls-ts', fmtTime(t.ts))); p.appendChild(document.createTextNode(t.text)); box.appendChild(p); });
@@ -1094,7 +1182,9 @@
     function renderAll() {
         Object.keys(PANEL).forEach(k => renderPanel(k)); renderTranscript(); updateStrip(); renderHistory();
         const ti = $('topic-input'); if (ti) ti.value = (L.session && L.session.topic) || '';
+        syncTopicUI();
     }
+    function syncTopicUI() { const w = $('topic-wrap'), ti = $('topic-input'); if (w && ti) w.dataset.open = (ti.value || w.dataset.open === '1') ? '1' : '0'; }
     function renderHistory() {
         const rounds = $('history-rounds'), prev = $('history-sessions');
         rounds.textContent = ''; prev.textContent = '';
@@ -1144,7 +1234,7 @@
     function showReading() {
         const bar = $('reading-bar'), c = S.cur;
         bar.className = 'ls-reading' + (c ? ' ls-' + c.cls : ' hidden');
-        document.body.classList.toggle('ls-is-reading', !!c);
+        document.body.classList.toggle('ls-is-reading', !!c); document.body.dataset.reading = c ? '1' : '0';
         if (c) {
             const ik = $('rd-icon'); if (ik.dataset.ico !== c.ico) { ik.dataset.ico = c.ico; ik.textContent = ''; ik.appendChild(icon(c.ico)); icons(); }
             $('rd-label').textContent = c.label; $('rd-title').textContent = c.title;
@@ -1217,12 +1307,9 @@
     let timerId = null;
     function setListeningUI(on) {
         const paused = !on && L.att.paused;
-        $('hero-off').classList.toggle('hidden', on || paused);
-        $('hero-paused').classList.toggle('hidden', !paused);
-        $('live-banner').classList.toggle('hidden', !on);
         const b = $('toggle-btn'); b.setAttribute('aria-pressed', on ? 'true' : 'false');
         $('toggle-label').textContent = on ? 'Stop listening' : (paused ? 'Resume listening' : 'Start listening');
-        const old = b.querySelector('i,svg'); if (old) { const ni = document.createElement('i'); ni.setAttribute('data-lucide', on ? 'square' : 'mic'); ni.className = 'w-6 h-6'; old.replaceWith(ni); }
+        const old = b.querySelector('i,svg'); if (old) old.replaceWith(icon(on ? 'square' : 'mic', 'ls-ico-xl'));
         document.title = on ? '● Listening — Listen Mode' : (paused ? '⏸ Paused — Listen Mode' : 'Listen Mode');
         cue(on ? 'on' : 'off');
         $('live-mode').textContent = L.mode === 'server' ? 'server speech-to-text' : 'browser speech';
@@ -1231,11 +1318,13 @@
             timerId = setInterval(() => { const s = Math.floor((Date.now() - L.startedAt) / 1000); $('live-timer').textContent = pad(Math.floor(s / 60)) + ':' + pad(s % 60); updateAnalyzing(); }, 1000);
             $('live-timer').textContent = '00:00';
         } else setLevel(0);
+        announce(on ? 'Listening started' : (paused ? 'Paused' : 'Listening stopped'));
         updateStrip(); icons();
     }
     function setLevel(r) {
         L.level = Math.min(1, r * 8);
         const f = $('meter-fill'); if (f) f.style.width = Math.round(L.level * 100) + '%';
+        const lv = $('live-banner'); if (lv) lv.style.setProperty('--lvl', L.level.toFixed(2));
         const m = $('meter'); if (m) m.setAttribute('aria-valuenow', String(Math.round(L.level * 100)));
     }
     let analyzeStart = 0;
@@ -1244,6 +1333,7 @@
         ['analyzing', 'analyzing-off'].forEach(id => { $(id).classList.toggle('hidden', !on || (id === 'analyzing') === !L.listening); });
         const t = 'Analyzing… ' + s + 's';
         $('analyzing-text').textContent = t; $('analyzing-off-text').textContent = t;
+        applyUiState();
     }
 
     /* ---- microphone: level meter + server-mode capture */
@@ -1489,7 +1579,7 @@
     /* ---- start / stop */
     async function start() {
         if (L.listening) return;
-        if (!L.repo) { banner('no-repo'); const s = $('repo-select'); s.focus(); return; }
+        if (!L.repo || L.choosing) { openChooser(); return; }
         if (L.runner && !(L.runners.find(r => r.name === L.runner) || {}).configured) { banner('runner-unconfigured', { detail: 'The chosen runner is not configured.' }); return; }
         if (!L.session) startSession();
         if (root.isSecureContext === false) { banner('insecure-origin', { detail: location.origin }); return; }
@@ -1587,6 +1677,8 @@
         const added = mergeAnalysis(L.session, ts.muted ? Object.assign({}, analysis, { questions: [], responses: [], actions: [] }) : analysis, Date.now());
         if (added.checkpoint) renderPanel('checkpoints', [added.checkpoint.id]); else renderPanel('checkpoints');
         ['questions', 'responses', 'actions', 'alerts'].forEach(k => renderPanel(k, added[k].map(x => x.id)));
+        const nNew = added.questions.length + added.responses.length + added.actions.length + added.alerts.length;
+        if (nNew) announce(nNew + ' new ' + (nNew === 1 ? 'item' : 'items') + (added.alerts.length ? ', including an alert' : ''));
         added.questions.forEach(q => { toast('q', 'Question to ask: ' + q.text); autoSpeak('questions', q); });
         added.alerts.forEach(a => { toast('x', 'Alert: ' + a.text, 10000); autoSpeak('alerts', a); });
         if (added.responses.length) toast('r', 'Response ready: ' + added.responses[0].topic);
@@ -1618,11 +1710,12 @@
         return it;
     }
     const trackLive = () => { try { const t = L.stream ? L.stream.getAudioTracks() : []; return t.length ? t.every(x => x.readyState === 'live' && !x.muted) : undefined; } catch (_) { return undefined; } };
-    function setOffTopicUI() { const c = $('offtopic-chip'); if (c) c.classList.toggle('hidden', !L.ot.offTopic); }
+    function setOffTopicUI() { const c = $('offtopic-chip'); if (c) c.classList.toggle('hidden', !L.ot.offTopic); applyUiState(); }
     function updateAttnStrip() {
         const now = Date.now(), b = callBudget(L.calls, now, L.attn.maxCallsPerHour);
         $('st-attn').textContent = attentionLabel({ listening: L.listening, paused: L.att.paused, lastInteraction: L.att.lastInteraction, hiddenSince: L.att.hiddenSince }, now);
         $('st-calls').textContent = b.count + (b.max ? '/' + b.max : ' (no limit)');
+        updateWarnings();
     }
     function recordCall() { const now = Date.now(); L.calls = L.calls.filter(t => now - t < HOUR_MS); L.calls.push(now); LS.set('listen.calls', L.calls); checkBudget(); }
     /** banner on entering 80 % / 100 % of the hourly budget, cleared when it drops again (also run every second so the window can recover) */
@@ -1705,11 +1798,9 @@
             if (d) showAttention(d);
         }
         checkBudget(); updateAttnStrip();
+        if (L.inFlight) updateAnalyzing();
     }
-    function openAttention(key) {
-        $('attn-panel').classList.remove('hidden'); $('attn-btn').setAttribute('aria-expanded', 'true');
-        const s = $('attn-' + key); if (s) s.focus();
-    }
+    function openAttention(key) { openSheet('settings', 'attn'); setTimeout(() => { const s = $('attn-' + key); if (s) s.focus(); }, 60); }
     function saveAttention() { LS.set('listen.attention', ATTN_FIELDS.reduce((o, f) => { o[f.key] = L.attn[f.key]; return o; }, {})); }
     function initAttention() {
         ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart', 'click', 'change'].forEach(n => document.addEventListener(n, e => { if (e.isTrusted !== false) touch(); }, { passive: true, capture: true }));
@@ -1725,7 +1816,6 @@
             sel.addEventListener('change', safe('attn-setting', () => { L.attn[f.key] = num ? Number(sel.value) : sel.value; saveAttention(); checkBudget(); updateAttnStrip(); }));
             lab.appendChild(el('span', '', f.label)); lab.appendChild(sel); host.appendChild(lab);
         });
-        $('attn-btn').addEventListener('click', safe('attn', () => { const p = $('attn-panel'), open = p.classList.contains('hidden'); p.classList.toggle('hidden', !open); $('attn-btn').setAttribute('aria-expanded', String(open)); }));
         const nb = $('attn-notify'), ns = $('attn-notify-state'), N = root.Notification;
         const showPerm = () => { nb.disabled = !N || N.permission !== 'default'; ns.textContent = !N ? 'Not supported in this browser' : (N.permission === 'granted' ? 'Enabled' : (N.permission === 'denied' ? 'Blocked in the browser site settings' : 'Off')); };
         nb.addEventListener('click', safe('notify', () => { Promise.resolve(N.requestPermission()).then(showPerm, showPerm); }));     // permission is only asked on this click
@@ -1734,6 +1824,7 @@
         $('att-pause').addEventListener('click', safe('att-pause', () => pauseListening('paused by you')));
         $('resume-btn').addEventListener('click', safe('resume', () => start()));
         $('topic-input').addEventListener('input', safe('topic', () => { const v = $('topic-input').value.slice(0, 200); L.session.topic = v; LS.set('listen.topic', v); saveSoon(); }));
+        $('topic-add').addEventListener('click', safe('topic-add', () => { $('topic-wrap').dataset.open = '1'; $('topic-input').focus(); }));
         setInterval(safe('attention', attentionTick), 1000);
     }
 
@@ -1758,11 +1849,11 @@
         if (failed) banner('lists-failed', { detail: failed });
         const rs = $('repo-select');
         rs.textContent = '';
-        rs.appendChild(Object.assign(el('option', '', '1. Pick a repository…'), { value: '' }));
+        rs.appendChild(Object.assign(el('option', '', 'Pick a repository…'), { value: '' }));
         rs.appendChild(Object.assign(el('option', '', '🌐 General (web)'), { value: GENERAL }));
         (Array.isArray(L.repos) ? L.repos : []).forEach(r => rs.appendChild(Object.assign(el('option', '', (r.title || r.repo_id) + ' (' + r.repo_id + ')'), { value: String(r.repo_id) })));
         if (!(L.repo === GENERAL || (L.repos || []).some(r => String(r.repo_id) === String(L.repo)))) { if (!failed) L.repo = ''; }
-        rs.value = L.repo;
+        rs.value = L.repo; renderRepoOptions();
         const ru = $('runner-select');
         ru.textContent = '';
         ru.appendChild(Object.assign(el('option', '', 'Default (' + (L.defaultRunner || 'server') + ')'), { value: '' }));
@@ -1772,8 +1863,92 @@
         await loadVoiceConfig();
         updateStrip();
     }
-    function setWeb(v) { L.web = v; LS.set('listen.web', v); document.querySelectorAll('#web-chips button').forEach(b => b.setAttribute('aria-pressed', b.dataset.web === v ? 'true' : 'false')); }
-    function setTheme(t) { document.documentElement.classList.toggle('dark', t === 'dark'); LS.set('listen.theme', t); }
+    function setWeb(v) { L.web = v; LS.set('listen.web', v); document.querySelectorAll('#web-chips button').forEach(b => b.setAttribute('aria-pressed', b.dataset.web === v ? 'true' : 'false')); updateGroupValues(); }
+    function setTheme(t) {
+        document.documentElement.classList.toggle('dark', t === 'dark'); LS.set('listen.theme', t);
+        document.querySelectorAll('#theme-seg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.theme === t ? 'true' : 'false'));
+        const fb = document.querySelector('#theme-btn .ls-ico > span'); if (fb) fb.textContent = t === 'dark' ? '\u263E' : '\u2600';      // text fallback only exists while lucide has not replaced the icon
+        updateGroupValues();
+    }
+
+    /* ---- repository chooser (the setup card): big tappable options, a search box only with more than 6 repositories */
+    function repoEntries() {
+        return [{ value: GENERAL, title: 'General (web)', sub: 'Answers from web search and general knowledge', ico: '\u{1F310}' }]
+            .concat((Array.isArray(L.repos) ? L.repos : []).map(r => ({ value: String(r.repo_id), title: String(r.title || r.repo_id), sub: String(r.title && r.title !== r.repo_id ? r.repo_id : 'Answers grounded in this repository'), ico: '\u{1F4C1}' })));
+    }
+    function renderRepoOptions() {
+        const host = $('repo-options'); if (!host) return;
+        const all = repoEntries(), many = all.length - 1 > 6, search = $('repo-search'), q = many ? (search.value || '').trim().toLowerCase() : '';
+        search.classList.toggle('hidden', !many);
+        host.textContent = '';
+        const shown = all.filter((e, i) => i === 0 || !q || (e.title + ' ' + e.sub).toLowerCase().indexOf(q) !== -1);
+        shown.forEach(e => {
+            const b = el('button', 'ls-option'); b.type = 'button'; b.dataset.value = e.value; b.setAttribute('aria-pressed', String(L.repo === e.value));
+            b.appendChild(el('span', 'ls-option-ico', e.ico));
+            const t = el('span', 'ls-option-text'); t.appendChild(el('span', 'ls-option-title', e.title)); t.appendChild(el('span', 'ls-option-sub', e.sub)); b.appendChild(t);
+            b.appendChild(el('span', 'ls-option-go', L.repo === e.value ? '\u2713' : '\u203A'));
+            b.setAttribute('aria-label', e.title + '. ' + e.sub);
+            b.addEventListener('click', safe('repo-option', () => chooseRepo(e.value)));
+            host.appendChild(b);
+        });
+        if (shown.length === 1 && q) host.appendChild(el('p', 'ls-noresult', 'No repository matches "' + search.value.trim() + '".'));
+        $('repo-cancel').classList.toggle('hidden', !L.repo);
+    }
+    function openChooser() {
+        if (L.listening) { openFieldInSettings('answer', 'repo-select'); return; }
+        L.choosing = true; renderRepoOptions(); applyUiState();
+        setTimeout(() => { const f = $('repo-search').classList.contains('hidden') ? document.querySelector('#repo-options .ls-option') : $('repo-search'); if (f) f.focus(); }, 30);
+    }
+    function onRepoChange() {
+        L.repo = $('repo-select').value; L.retryAt = 0; LS.set('listen.repo', L.repo); L.session.repo = L.repo; L.session.repoLabel = repoLabel();
+        if (L.repo) { clearBanner('no-repo'); clearBanner('repo-missing'); }
+        L.choosing = false; renderRepoOptions(); updateStrip(); saveSoon();
+    }
+    function chooseRepo(v) {
+        const rs = $('repo-select'); rs.value = v; if (rs.value !== v) { warn('repo option missing', v); return; }
+        onRepoChange(); setTimeout(() => { try { $('toggle-btn').focus(); } catch (_) { /* gone */ } }, 30);
+    }
+
+    /* ---- sheets (Settings, History): focus-trapped, Esc closes, remember which settings groups were expanded (crag.listen.ui) */
+    const SHEETS = { settings: { id: 'settings-sheet', btn: 'settings-btn' }, history: { id: 'history-drawer', btn: 'history-btn' } };
+    let openSheetName = '', sheetOpener = null;
+    const uiPrefs = () => { const v = LS.get('listen.ui', {}); return (v && typeof v === 'object') ? v : {}; };
+    function saveGroups() { const groups = {}; document.querySelectorAll('.ls-group').forEach(d => { if (d.open) groups[d.dataset.group] = true; }); LS.set('listen.ui', Object.assign(uiPrefs(), { groups })); }
+    function restoreGroups() {
+        const g = uiPrefs().groups || {};
+        document.querySelectorAll('.ls-group').forEach(d => { d.open = !!g[d.dataset.group]; d.addEventListener('toggle', safe('group', saveGroups)); });
+    }
+    const focusables = root_ => Array.prototype.filter.call(root_.querySelectorAll('button, [href], input, select, textarea, summary, [tabindex]:not([tabindex="-1"])'),
+        e => !e.disabled && e.tabIndex !== -1 && e.getClientRects().length > 0);
+    function closePop() { const p = $('status-pop'); if (p && !p.classList.contains('hidden')) { p.classList.add('hidden'); $('info-btn').setAttribute('aria-expanded', 'false'); return true; } return false; }
+    function openSheet(name, group) {
+        const def = SHEETS[name], sheet = def && $(def.id); if (!sheet) return;
+        if (openSheetName && openSheetName !== name) closeSheet(true);
+        if (!openSheetName) sheetOpener = document.activeElement;
+        openSheetName = name; closePop();
+        sheet.classList.remove('hidden'); $('sheet-backdrop').classList.remove('hidden'); document.body.dataset.sheet = name; $(def.btn).setAttribute('aria-expanded', 'true');
+        if (name === 'history') renderHistory();
+        if (group) { const g = sheet.querySelector('.ls-group[data-group="' + group + '"]'); if (g) g.open = true; }
+        icons();
+        setTimeout(() => { const f = focusables(sheet)[0]; if (f) f.focus(); }, 30);
+    }
+    function closeSheet(keepOpener) {
+        if (!openSheetName) return;
+        const def = SHEETS[openSheetName]; $(def.id).classList.add('hidden'); $(def.btn).setAttribute('aria-expanded', 'false');
+        openSheetName = ''; $('sheet-backdrop').classList.add('hidden'); delete document.body.dataset.sheet;
+        if (!keepOpener) { const o = sheetOpener; sheetOpener = null; try { if (o && o.focus && document.contains(o)) o.focus(); } catch (_) { /* gone */ } }
+    }
+    function openFieldInSettings(group, id) { openSheet('settings', group); setTimeout(() => { const s = $(id); if (s) { s.focus(); try { s.showPicker && s.showPicker(); } catch (_) { /* focus is enough */ } } }, 80); }
+    function trapTab(e) {
+        const sheet = $(SHEETS[openSheetName].id), f = focusables(sheet); if (!f.length) return;
+        const i = f.indexOf(document.activeElement);
+        if (e.shiftKey && (i <= 0)) { e.preventDefault(); f[f.length - 1].focus(); }
+        else if (!e.shiftKey && (i === -1 || i === f.length - 1)) { e.preventDefault(); f[0].focus(); }
+    }
+    function showTab(name) {
+        document.querySelectorAll('.ls-tab').forEach(t => { const on = t.dataset.tab === name; t.setAttribute('aria-selected', String(on)); t.tabIndex = on ? 0 : -1; });
+        ['timeline', 'rounds', 'sessions'].forEach(n => { $('tabp-' + n).hidden = n !== name; });
+    }
 
     /* ---- wiring */
     function init() {
@@ -1784,14 +1959,24 @@
             setWeb(['auto', 'on', 'off'].indexOf(L.web) === -1 ? 'auto' : L.web);
             $('tts-toggle').checked = !!LS.get('listen.tts', false);
             $('sound-toggle').checked = LS.get('listen.sound', true) !== false;
-            $('sound-toggle').addEventListener('change', safe('sound', () => { LS.set('listen.sound', $('sound-toggle').checked); if ($('sound-toggle').checked) cue('r'); }));
+            $('sound-toggle').addEventListener('change', safe('sound', () => { LS.set('listen.sound', $('sound-toggle').checked); updateGroupValues(); if ($('sound-toggle').checked) cue('r'); }));
             const sessions = loadSessions();
             startSession();
             if (!sessions.length) saveSoon();
             $('toggle-btn').addEventListener('click', safe('toggle', toggle));
             $('theme-btn').addEventListener('click', safe('theme', () => setTheme(document.documentElement.classList.contains('dark') ? 'light' : 'dark')));
-            $('tts-toggle').addEventListener('change', safe('tts', () => { LS.set('listen.tts', $('tts-toggle').checked); if (!$('tts-toggle').checked) stopReading(); }));
-            $('repo-select').addEventListener('change', safe('repo', () => { L.repo = $('repo-select').value; L.retryAt = 0; LS.set('listen.repo', L.repo); L.session.repo = L.repo; L.session.repoLabel = repoLabel(); if (L.repo) { clearBanner('no-repo'); clearBanner('repo-missing'); } updateStrip(); saveSoon(); }));
+            $('tts-toggle').addEventListener('change', safe('tts', () => { LS.set('listen.tts', $('tts-toggle').checked); updateGroupValues(); if (!$('tts-toggle').checked) stopReading(); }));
+            $('repo-select').addEventListener('change', safe('repo', onRepoChange));
+            $('repo-chip').addEventListener('click', safe('repo-chip', openChooser));
+            $('repo-cancel').addEventListener('click', safe('repo-cancel', () => { L.choosing = false; applyUiState(); $('toggle-btn').focus(); }));
+            $('repo-search').addEventListener('input', safe('repo-search', renderRepoOptions));
+            $('settings-btn').addEventListener('click', safe('settings', () => (openSheetName === 'settings' ? closeSheet() : openSheet('settings'))));
+            $('settings-close').addEventListener('click', safe('settings-close', () => closeSheet()));
+            $('sheet-backdrop').addEventListener('click', safe('backdrop', () => closeSheet()));
+            $('info-btn').addEventListener('click', safe('info', e => { e.stopPropagation(); const p = $('status-pop'), open = p.classList.contains('hidden'); p.classList.toggle('hidden', !open); $('info-btn').setAttribute('aria-expanded', String(open)); if (open) updateStrip(); }));
+            document.addEventListener('click', safe('pop-outside', e => { const p = $('status-pop'); if (p && !p.classList.contains('hidden') && !p.contains(e.target) && !$('info-btn').contains(e.target)) closePop(); }));
+            document.querySelectorAll('.ls-tab').forEach(t => t.addEventListener('click', safe('tab', () => showTab(t.dataset.tab))));
+            document.querySelectorAll('#theme-seg button').forEach(b => b.addEventListener('click', safe('theme-seg', () => setTheme(b.dataset.theme))));
             $('runner-select').addEventListener('change', safe('runner', () => { L.retryAt = 0; setRunner($('runner-select').value); L.session.runner = runnerLabel(); ['runner', 'runner-unconfigured'].forEach(clearBanner); }));
             $('web-chips').addEventListener('click', safe('web', e => { const b = e.target.closest('button[data-web]'); if (b) setWeb(b.dataset.web); }));
             $('analyze-btn').addEventListener('click', safe('analyze', () => analyze('manual')));
@@ -1802,20 +1987,26 @@
                 const line = '[User asks]: ' + q;
                 L.session.transcript.push({ ts: Date.now(), text: line }); L.pending += line + '\n'; renderTranscript(); analyze('manual');
             }));
-            $('history-btn').addEventListener('click', safe('history', () => { const d = $('history-drawer'), open = d.classList.contains('hidden'); d.classList.toggle('hidden', !open); $('history-btn').setAttribute('aria-expanded', String(open)); if (open) renderHistory(); }));
-            $('history-close').addEventListener('click', safe('history-close', () => { $('history-drawer').classList.add('hidden'); $('history-btn').setAttribute('aria-expanded', 'false'); }));
+            $('history-btn').addEventListener('click', safe('history', () => (openSheetName === 'history' ? closeSheet() : openSheet('history'))));
+            $('history-close').addEventListener('click', safe('history-close', () => closeSheet()));
             $('export-btn').addEventListener('click', safe('export', () => download(L.session)));
             $('new-session-btn').addEventListener('click', safe('new', () => {
                 if (L.inFlight) return toast('a', 'Wait for the running analysis to finish.');
                 if (L.pending.trim() && L.repo) analyze('stop');
-                saveSoon(); setTimeout(() => { startSession(); toast('c', 'New session started. The old one is in History.'); }, 50);
+                saveSoon(); setTimeout(() => { startSession(); closeSheet(); toast('c', 'New session started. The old one is in History.'); }, 50);
             }));
             document.addEventListener('keydown', safe('keydown', e => {
                 if (L.att.overlay) { attentionKey(e); return; }
                 if (isReading() && !e.defaultPrevented && (e.key === 'Escape' || ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.code === 'KeyS' || (e.key || '').toLowerCase() === 's')))) { e.preventDefault(); touch(true); stopReading(); return; }
+                if (e.key === 'Escape' && !e.defaultPrevented) {
+                    if (closePop()) { e.preventDefault(); return; }
+                    if (openSheetName) { e.preventDefault(); closeSheet(); return; }
+                    if (L.choosing && L.repo) { e.preventDefault(); L.choosing = false; applyUiState(); return; }
+                }
+                if (e.key === 'Tab' && openSheetName) { trapTab(e); return; }
                 const tag = (e.target && e.target.tagName || '').toLowerCase();
                 if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.code === 'KeyL' || (e.key || '').toLowerCase() === 'l')) { e.preventDefault(); toggle(); return; }
-                if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey && ['input', 'textarea', 'select', 'button', 'summary', 'a'].indexOf(tag) === -1 && !(e.target && e.target.isContentEditable)) { e.preventDefault(); toggle(); }
+                if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey && ['input', 'textarea', 'select', 'button', 'summary', 'a'].indexOf(tag) === -1 && !openSheetName && !L.choosing && !(e.target && e.target.isContentEditable)) { e.preventDefault(); toggle(); }
             }));
             window.addEventListener('offline', safe('offline', () => { setConn('offline'); banner('offline'); }));
             window.addEventListener('online', safe('online', () => {
@@ -1841,6 +2032,7 @@
             root.addEventListener('pagehide', safe('pagehide', stopReading));       // not on a mere visibility change: the voice keeps reading in the background
             safe('attention-init', initAttention)();
             setInterval(safe('tick', maybeAnalyze), 2000);
+            restoreGroups(); renderRepoOptions();
             setListeningUI(false);
             renderAll();
             loadLists().then(() => { if (L.session) { L.session.repo = L.repo; L.session.repoLabel = repoLabel(); L.session.runner = runnerLabel(); } updateStrip(); micBrowserBanner(); }).catch(e => warn('lists', e));

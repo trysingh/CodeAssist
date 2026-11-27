@@ -540,4 +540,15 @@ t('markdown: shortUrl and link host', () => {
   assert.ok(L.shortUrl('https://example.com/' + 'a'.repeat(100)).length <= 50);
 });
 
+t('uiState: setup / ready / listening / active / paused / error', () => {
+  const u = L.uiState;
+  assert.equal(u({}), 'setup'); assert.equal(u(), 'setup'); assert.equal(u({ repo: '', listening: true, itemCount: 3 }), 'setup');
+  assert.equal(u({ repo: 'r' }), 'ready'); assert.equal(u({ repo: '__general__', itemCount: 4 }), 'ready');
+  assert.equal(u({ repo: 'r', listening: true }), 'listening'); assert.equal(u({ repo: 'r', listening: true, itemCount: 0 }), 'listening');
+  assert.equal(u({ repo: 'r', listening: true, itemCount: 1 }), 'active');
+  assert.equal(u({ repo: 'r', paused: true }), 'paused'); assert.equal(u({ repo: 'r', paused: true, itemCount: 2, blockingError: true }), 'paused');
+  assert.equal(u({ repo: 'r', blockingError: true }), 'error'); assert.equal(u({ repo: 'r', listening: true, blockingError: true }), 'listening');
+  assert.equal(u({ repo: 'r', listening: true, paused: true }), 'listening');
+});
+
 console.log(`\n${n} passed`);

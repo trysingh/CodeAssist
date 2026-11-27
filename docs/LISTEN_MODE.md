@@ -3,12 +3,20 @@
 Open `/listen` (ear icon in the CodeAssist header). Listen Mode keeps hearing a discussion in the background, checkpoints it, and quietly prepares
 **questions you could ask**, **responses** to questions raised, **pending actions** and **alerts**. It never speaks into the meeting.
 
-## Start
-1. Pick a repository (or **General (web)**). The runner and web mode (auto / on / off) are remembered.
-2. Press **Start listening** (or Space, or `Ctrl/Cmd+Shift+L`). Allow the microphone when the browser asks.
+## Getting started (two steps)
+1. **What should I listen for?** Tap **General (web)** or one of your repositories (a search box appears with more than 6). The choice is remembered and shows as a chip (folder name) you can tap to change.
+2. Tap the big round **mic** (or press Space, or `Ctrl/Cmd+Shift+L`) and allow the microphone when the browser asks. An optional **+ Add topic** link under the mic helps spot off-topic chatter.
 
-While listening, a sticky **LISTENING** banner shows a pulsing dot, a live mic level and the elapsed time, and the tab title starts with a dot.
-When off, the page shows **LISTENING IS OFF** in huge letters.
+Everything else works from defaults and remembered choices. The page shows only what the current state needs (`data-state` on the page: setup, ready, listening, active, paused, error):
+while off it says **LISTENING IS OFF**; while listening it shows a pulsing indicator driven by the mic level, the elapsed time and the last lines heard as a live caption; the status pill in the header shows
+LISTENING / OFF / PAUSED / ANALYZING with seconds. **Alerts**, **Questions to ask**, **Prepared responses** and **Pending actions** appear only when they have something. A **Show full transcript** line appears once there is speech.
+A bar at the bottom (a floating Stop button on phones) has **Type a question...** and an **Analyze now** icon.
+
+**Where things live.** Header icons: **History** (Timeline of checkpoints, analysis rounds, earlier sessions, New session, Export), **Settings** (gear) and **Theme**. The (i) next to the status pill shows repository, AI engine,
+microphone, last checkpoint, connection, attention and calls this hour; warnings (offline, 80 % of the hourly cap, microphone not available, off-topic) also show as chips beside the pill.
+**Settings** has collapsed groups, each with a one-line help and its current value: *Answer from*, *AI engine*, *Web search* (auto / on / off), *Microphone*, *Sounds*, *Read aloud* (voice, speed, Test voice),
+*Attention & limits*, *Notifications*, *Theme*. It is a right-hand drawer on desktop and a full-height sheet on phones; Esc closes it and the groups you opened are remembered (`crag.listen.ui`).
+The page's layout does not depend on the Tailwind or icon CDNs, so it also works on an offline LAN (icons fall back to text symbols).
 
 ## How it works
 - Speech-to-text follows `GET /api/v1/voice/config`: server mode (audio segments to your STT provider, see [VOICE_SETUP.md](VOICE_SETUP.md)) or the browser's
@@ -44,10 +52,10 @@ Reading also stops on: Read aloud switched off, Stop listening / PAUSED, a new s
 
 **No feedback into the transcript.** While reading (and for 800 ms after), browser-speech results that mostly match the spoken text (60 % of the words) are ignored, and in server mode audio segments captured meanwhile are not sent. The cost: something you say while the voice is reading, and that repeats its words, can be dropped.
 
-**Voice settings** (gear icon, "Attention, limits and voice"): voice list (default: a local English India, UK or US voice) and speed 0.8 to 1.4, with **Test voice**. Saved as `crag.listen.voice` (`{name, rate}`).
+**Voice settings** (Settings > Read aloud): voice list (default: a local English India, UK or US voice) and speed 0.8 to 1.4, with **Test voice**. Saved as `crag.listen.voice` (`{name, rate}`).
 
 ## Choosing a microphone
-The **Microphone** list in the header offers *System default* plus every input the browser reports (names appear after the first time you allow the microphone). The choice is remembered (`crag.listen.mic`, matched by device id, then by exact name when the browser changed the id). If the saved microphone is not found, Listen Mode uses the system default and shows a warning with **Choose microphone**.
+The **Microphone** list (Settings > Microphone) offers *System default* plus every input the browser reports (names appear after the first time you allow the microphone). The choice is remembered (`crag.listen.mic`, matched by device id, then by exact name when the browser changed the id). If the saved microphone is not found, Listen Mode uses the system default and shows a warning with **Choose microphone**.
 - Changing it while listening switches the input without stopping the session; the partly recorded segment is sent first and the transcript and panels are untouched.
 - If the active microphone is unplugged, a red "Microphone disconnected" banner appears (**Choose microphone** / **Retry microphone**); after about 2 s Listen Mode tries the system default if another input exists.
 - **Browser speech mode limitation:** the Web Speech API cannot choose a device. It always listens to the browser's default microphone; only the level meter follows your pick. To transcribe from the chosen microphone use server speech (STT), or change the microphone in the browser's site settings (mic icon in the address bar).
@@ -77,7 +85,7 @@ A red banner stays at the top until fixed or dismissed, with a button for the fi
 | Tab in the background (browser mode) | Return to the tab; some browsers pause recognition |
 
 ## Attention guard
-Listen Mode should not run forever on an unattended room, or spend model calls on small talk. The guard (gear icon in the header, "Attention & limits") has four parts.
+Listen Mode should not run forever on an unattended room, or spend model calls on small talk. The guard (Settings > "Attention & limits") has four parts.
 
 **"Are you still there?"** A large dialog (focus on the button; Space / Enter / any key or a click confirms) with a 60 s countdown, a sound, and a system notification when the tab is in the background
 (only after you press "Enable notifications" in the panel; the browser asks on that click, never by itself). It appears when, while listening:
@@ -89,10 +97,10 @@ Listen Mode should not run forever on an unattended room, or spend model calls o
 | Tab hidden AND no interaction for that long | 2 min | 1 / 2 / 5 / off |
 | Total listening time since the last confirmation | 90 min | 30 / 60 / 90 / 120 / off |
 
-Interaction = pointer, keys, wheel, touch, scrolling the page, focus, clicks / selects (card actions and panels included). "I'm here" resets all timers and logs "Confirmed presence" under Checkpoints.
+Interaction = pointer, keys, wheel, touch, scrolling the page, focus, clicks / selects (card actions and panels included). "I'm here" resets all timers and logs "Confirmed presence" in History > Timeline.
 
 **PAUSED vs OFF.** No answer in 60 s (or "Pause now") really stops the microphone, speech recognition and analysis, but keeps the session. The page shows an amber "PAUSED — no response" with a pause icon, the tab title
-becomes "⏸ Paused — Listen Mode", and one big **Resume listening** button (also Space / Ctrl+Shift+L) continues the same session. Checkpoints log "Paused hh:mm–hh:mm (no response)". OFF (grey/black "LISTENING IS OFF") means you stopped it yourself.
+becomes "⏸ Paused — Listen Mode", and one big **Resume listening** button (also Space / Ctrl+Shift+L) continues the same session. History > Timeline logs "Paused hh:mm–hh:mm (no response)". OFF (grey/black "LISTENING IS OFF") means you stopped it yourself.
 
 **Off-topic chatter.** Type an optional *Meeting topic* (kept per session, last value remembered); it is sent with each analysis. The model also returns `on_topic` and `relevance` (0..1). After 3 consecutive rounds that are
 off-topic or below the sensitivity threshold (low 0.2 / med 0.35 / high 0.5) the chip "Off-topic chatter — analysis slowed" appears: checkpoints every 120 s instead of 25 s, a heard question no longer triggers an immediate one, and
@@ -100,10 +108,10 @@ questions / responses / actions of those rounds are dropped (checkpoint and aler
 meaningful words (fillers like um, uh, ok, yeah, hmm, haan, accha, theek do not count). "Analyze now" and typed questions always run.
 
 **Hard limit.** At most 60 model calls in any rolling hour (30 / 60 / 120 / off): a warning at 80 %; at 100 % automatic analysis stops (listening continues) with "Hourly analysis limit reached" and the buttons **Raise limit** and
-**Analyze now** (manual still works). The status strip shows "Attention: active / idle 3m / hidden 1m / paused" and "Calls: n/60 this hour". Settings are one JSON preference, `crag.listen.attention`.
+**Analyze now** (manual still works). The details popover (i) shows "Attention: active / idle 3m / hidden 1m / paused" and "Calls: n/60 this hour". Settings are one JSON preference, `crag.listen.attention`.
 
 **Android / Pixel note.** Chrome stops the microphone when the screen locks or the app is backgrounded. On return the page checks whether listening really continued; if not, a banner "Listening was interrupted" with **Resume listening**
-appears and the gap is logged under Checkpoints.
+appears and the gap is logged in History > Timeline.
 
 **Why.** An open microphone in an empty room keeps transcribing whatever it hears (including other people's private conversations) and keeps calling the model. Stopping after a short, explicit question limits both the privacy exposure
 and the cost; nothing is stopped while someone is clearly using the page.
