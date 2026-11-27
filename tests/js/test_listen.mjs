@@ -551,4 +551,113 @@ t('uiState: setup / ready / listening / active / paused / error', () => {
   assert.equal(u({ repo: 'r', listening: true, paused: true }), 'listening');
 });
 
+t('tokenModeFor: depth wins; auto is normal on local runners and on request, lean for automatic checkpoints on remote ones', () => {
+  const f = L.tokenModeFor;
+  for (const r of ['interval', 'question', 'manual', 'typed']) for (const remote of [true, false]) { assert.equal(f('lean', r, remote), 'lean'); assert.equal(f('normal', r, remote), 'normal'); }
+  for (const r of ['interval', 'question', 'manual', 'typed', 'stop', 'retry', undefined]) assert.equal(f('auto', r, false), 'normal');
+  assert.equal(f('auto', 'interval', true), 'lean'); assert.equal(f('auto', 'question', true), 'lean'); assert.equal(f('auto', 'stop', true), 'lean');
+  assert.equal(f('auto', 'manual', true), 'normal'); assert.equal(f('auto', 'typed', true), 'normal');
+  assert.equal(f('', 'interval', true), 'lean'); assert.equal(f('bogus', 'manual', true), 'normal');
+});
+t('mergeAnalysis stores the effective mode on responses and rounds only when given', () => {
+  const a = { summary: 's', responses: [{ topic: 't', answer: 'a' }] };
+  const s1 = L.newSession('x', 1000); L.mergeAnalysis(s1, a, 2000, 'lean');
+  assert.equal(s1.responses[0].mode, 'lean'); assert.equal(s1.rounds[0].mode, 'lean');
+  const s2 = L.newSession('y', 1000); L.mergeAnalysis(s2, a, 2000);
+  assert.ok(!('mode' in s2.responses[0]) && !('mode' in s2.rounds[0]));
+  const s3 = L.newSession('z', 1000); L.mergeAnalysis(s3, a, 2000, 'bogus'); assert.ok(!('mode' in s3.responses[0]));
+});
+
+// ------------------------------------------------------------------ network resilience
+const samp = (now, list) => list.map(([ago, ms, ok]) => ({ ts: now - ago, ms, ok }));
+t('connQuality: good, slow, unstable, offline', () => {
+  const now = 1000000, q = (l, online) => L.connQuality(samp(now, l), now, online);
+  assert.equal(q([]), 'good');
+  assert.equal(q([[50000, 200, true], [30000, 300, true], [10000, 250, true]]), 'good');
+  assert.equal(q([[50000, 1500, true], [30000, 1800, true], [10000, 900, true]]), 'slow');                 // median 1500
+  assert.equal(q([[50000, 200, true], [30000, 8500, true], [10000, 250, true]]), 'slow');                  // one request over 8 s
+  assert.equal(q([[50000, 200, true], [30000, 100, false], [10000, 250, false], [5000, 100, true]]), 'unstable');   // 2 failures
+  assert.equal(q([[50000, 200, true], [40000, 200, true], [30000, 200, true], [20000, 100, false], [10000, 100, true]]), 'good');   // 1 failure of 5 = 20 %
+  assert.equal(q([[50000, 200, true], [40000, 200, true], [30000, 200, false]]), 'unstable');              // 33 %
+  assert.equal(q([[10000, 200, true], [8000, 100, false], [6000, 100, false], [4000, 100, false]]), 'offline');   // last 3 failed
+  assert.equal(q([[10000, 200, true]], false), 'offline');                                                 // navigator.onLine false
+  assert.equal(q([[90000, 9000, false], [80000, 9000, false], [70000, 9000, false], [5000, 100, true]]), 'good');   // older than 60 s: ignored
+  assert.equal(q([[3000, 100, false]]), 'good');                                                           // a single failure is not yet "unstable"
+  assert.equal(q([[3000, 9000, false]]), 'slow');                                                          // ... but a 9 s timeout is slow
+  assert.equal(q([[20000, null, true], [10000, null, true]]), 'good');                                     // transcribe samples carry no latency
+  assert.equal(L.connQuality(null, now), 'good'); assert.equal(L.connQuality([null, {}], now), 'good');
+  const c = L.connSummary(samp(now, [[3000, 400, true], [2000, 200, true], [1000, 50, false]]), now);
+  assert.deepEqual([c.total, c.fails, c.medianMs, c.maxMs], [3, 1, 300, 400]);
+});
+
+t('backoffMs and the poll schedule', () => {
+  assert.deepEqual([0, 1, 2, 3, 4, 9].map(i => L.backoffMs(i, 2000, 30000)), [2000, 4000, 8000, 16000, 30000, 30000]);
+  assert.equal(L.backoffMs(-3, 1000, 10000), 1000); assert.equal(L.backoffMs('x', 1000, 10000), 1000); assert.equal(L.backoffMs(1e9, 1, 50), 50);
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 6, 40].map(i => L.pollDelayMs(i, 0)), [1500, 2000, 2500, 3000, 3500, 4000, 4000, 4000]);     // 1.5 s growing to 4 s
+  assert.deepEqual([1, 2, 3, 4, 5, 9].map(f => L.pollDelayMs(7, f)), [2000, 4000, 8000, 15000, 15000, 15000]);                          // failing polls back off
+  assert.equal(L.pollDelayMs(undefined, undefined), 1500);
+});
+
+t('transcribeOutcome: only the server saying "no STT" switches modes', () => {
+  const f = L.transcribeOutcome;
+  assert.equal(f(200, { ok: true, text: 'hi' }), 'ok'); assert.equal(f(200, { ok: true, text: '', empty: true }), 'ok');
+  assert.equal(f(200, { ok: false, fallback: 'browser', errors: ['x'] }), 'unavailable'); assert.equal(f(404, { detail: 'Voice input is disabled' }), 'unavailable');
+  for (const st of [0, 408, 429, 500, 502, 503, 504]) assert.equal(f(st, null), 'retry', String(st));
+  assert.equal(f(200, null), 'retry');                       // a captive portal / proxy page that is not JSON
+  assert.equal(f(413, null), 'skip'); assert.equal(f(400, {}), 'skip'); assert.equal(f(undefined, null), 'retry');
+});
+
+t('speech clip queue: capture order, caps drop the oldest', () => {
+  const seg = (ts, seq, size) => ({ ts, seq, size: size || 100 });
+  let q = [];
+  for (const s of [seg(30, 3), seg(10, 1), seg(20, 2), seg(20, 5), seg(20, 4)]) q = L.queueInsert(q, s);
+  assert.deepEqual(q.map(s => s.seq), [1, 2, 4, 5, 3]);     // by ts, then seq
+  const orig = [seg(1, 1)]; L.queueInsert(orig, seg(0, 2)); assert.equal(orig.length, 1);      // does not mutate
+  const t1 = L.queueTrim(q, 3, 1e9);
+  assert.deepEqual(t1.queue.map(s => s.seq), [4, 5, 3]); assert.deepEqual(t1.dropped.map(s => s.seq), [1, 2]);
+  const t2 = L.queueTrim([seg(1, 1, 400), seg(2, 2, 400), seg(3, 3, 400)], 60, 900);
+  assert.deepEqual(t2.queue.map(s => s.seq), [2, 3]); assert.equal(t2.dropped.length, 1);
+  assert.equal(L.queueTrim(q, 60, 1e9).dropped.length, 0); assert.equal(L.queueBytes(q), 500);
+  let big = []; for (let i = 0; i < 70; i++) big = L.queueInsert(big, seg(i, i, 1000));
+  const t3 = L.queueTrim(big, L.SEG_MAX_COUNT, L.SEG_MAX_BYTES);
+  assert.equal(L.SEG_MAX_COUNT, 60); assert.equal(L.SEG_MAX_BYTES, 30 * 1024 * 1024);
+  assert.equal(t3.queue.length, 60); assert.equal(t3.queue[0].seq, 10); assert.equal(t3.dropped.length, 10);
+  assert.equal(L.segSeconds(44 + 32000 * 3), 3); assert.equal(L.segSeconds(10), 0); assert.equal(L.OFFLINE_BUFFER_MAX_MS, 120000);
+});
+
+t('segmentTag and insertByTime: queued clips land at their capture time', () => {
+  const now = 100000;
+  assert.equal(L.segmentTag({ origin: 'offline', ts: now }, now), 'recovered'); assert.equal(L.segmentTag({ origin: 'live', ts: now - 1000, tries: 0 }, now), '');
+  assert.equal(L.segmentTag({ origin: 'live', ts: now - 1000, tries: 2 }, now), 'delayed'); assert.equal(L.segmentTag({ origin: 'live', ts: now - 46000 }, now), 'delayed');
+  const list = [{ ts: 10, text: 'a' }, { ts: 30, text: 'c' }];
+  L.insertByTime(list, { ts: 20, text: 'b', tag: 'delayed' }); L.insertByTime(list, { ts: 30, text: 'd' }); L.insertByTime(list, { ts: 5, text: '0' }); L.insertByTime(list, { ts: 99, text: 'z' });
+  assert.deepEqual(list.map(x => x.text), ['0', 'a', 'b', 'c', 'd', 'z']); assert.equal(list[2].tag, 'delayed');
+  const md = L.sessionToMarkdown(Object.assign(L.newSession('x', 1000), { transcript: [{ ts: 1000, text: 'hello', tag: 'delayed' }, { ts: 2000, text: 'bye' }] }));
+  assert.ok(md.includes('hello (delayed)') && md.includes('] bye\n'));
+});
+
+t('jobResumeDecision and shouldResumeSession', () => {
+  const now = 10 * 3600000, job = { job_id: 'abc123', client_job_id: 'j-client-0001', sent: 'some words', startedAt: now - 60000, req: { repo_id: 'r' } };
+  const d = (j, n) => L.jobResumeDecision(j, n === undefined ? now : n);
+  assert.equal(d(null), 'none'); assert.equal(d(undefined), 'none'); assert.equal(d('x'), 'none');
+  assert.equal(d(job), 'poll'); assert.equal(d(Object.assign({}, job, { job_id: '' })), 'create');
+  assert.equal(d(Object.assign({}, job, { job_id: '', req: null })), 'restore');
+  assert.equal(d(job, job.startedAt + 44 * 60000), 'poll'); assert.equal(d(job, job.startedAt + 46 * 60000), 'restore');     // the server keeps results 30 min after they finish
+  assert.equal(d(Object.assign({}, job, { client_job_id: 'bad id' })), 'drop'); assert.equal(d(Object.assign({}, job, { sent: '  ' })), 'drop');
+  assert.equal(d({}), 'drop');
+  const s = Object.assign(L.newSession('x', now - 5000), { transcript: [{ ts: now - 4000, text: 'hi' }] });
+  assert.equal(L.shouldResumeSession(s, now), false);                                            // nothing unanalysed
+  assert.equal(L.shouldResumeSession(Object.assign({}, s, { pending: 'words\n' }), now), true);
+  assert.equal(L.shouldResumeSession(Object.assign({}, s, { pending: '  \n' }), now), false);
+  assert.equal(L.shouldResumeSession(Object.assign({}, s, { job }), now), true);
+  assert.equal(L.shouldResumeSession(Object.assign({}, s, { pending: 'w' }), now + 13 * 3600000), false);     // too old
+  assert.equal(L.shouldResumeSession(null, now), false);
+});
+
+t('offline banners: warn without server STT, info while buffering', () => {
+  const a = L.errorToBanner('offline-no-stt'), b = L.errorToBanner('offline-buffer');
+  assert.equal(a.level, 'warn'); assert.ok(a.message.includes("speech during the outage can't be captured (no server speech-to-text configured)"));
+  assert.equal(b.level, 'info'); assert.ok(/transcribed/.test(b.message));
+});
+
 console.log(`\n${n} passed`);

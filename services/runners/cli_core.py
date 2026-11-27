@@ -448,10 +448,18 @@ class ClaudeCodeAdapter(Adapter):
 
 class CodexAdapter(Adapter):
     label = "Codex CLI"
-    PREAMBLE = ("You are a plain text completion engine. Do not run commands, read files or use tools; answer the request directly "
-                "from the text below.\n\n")
+    # The app's agents call their OWN tools through plain-text "ACTION: {...}" lines that the app parses and runs. The preamble forbids
+    # Codex's built-in shell/file tools but must NOT forbid writing those lines, or Codex answers "I can't run the search tool".
+    APP_TOOLS = ("Your working directory is an EMPTY temporary folder: the user's repository is NOT there, so your own shell, grep, rg, ls "
+                 "or file reads cannot see it and must not be used. If the SYSTEM INSTRUCTIONS describe ACTION lines (for example "
+                 "ACTION: {\"tool\": \"grep\", \"args\": {...}}), those are the app's own tools and the ONLY way to look at the repository: "
+                 "reply with just that one ACTION line as plain text, and the app runs it on the real repository and sends you the result "
+                 "in the next message. That is allowed and expected; do not say you cannot search.\n\n")
+    PREAMBLE = ("You are a plain text completion engine. Do not run commands, read local files or use your own built-in tools; answer the "
+                "request directly from the text below. " + APP_TOOLS)
     PREAMBLE_WEB = ("You are a plain text completion engine. You may use web search for current information and must cite the URLs you "
-                    "used, but do not run commands or read files; answer the request from the text below and what you find.\n\n")
+                    "used, but do not run commands or read local files; answer the request from the text below and what you find. "
+                    + APP_TOOLS)
 
     def build(self, system: str, prompt: str, workdir: str) -> Tuple[List[str], str]:
         body = (self.PREAMBLE_WEB if self.web else self.PREAMBLE) + (f"SYSTEM INSTRUCTIONS:\n{system}\n\n" if system else "") + prompt

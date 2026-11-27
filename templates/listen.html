@@ -23,7 +23,7 @@
         });
     </script>
     <script defer src="https://unpkg.com/lucide@latest"></script>
-    <link rel="stylesheet" href="/static/css/listen.css?v=9">
+    <link rel="stylesheet" href="/static/css/listen.css?v=11">
 </head>
 
 <body data-state="setup" data-offtopic="0" data-reading="0" data-analyzing="0" data-items="0" data-warn="0" data-choosing="0">
@@ -71,6 +71,7 @@
         <div id="status-strip" class="ls-strip">
             <p class="ls-pill"><span>Answering from</span><b id="st-repo">none</b></p>
             <p class="ls-pill"><span>AI engine</span><b id="st-runner">default</b></p>
+            <p class="ls-pill"><span>Answer depth</span><b id="st-depth">Auto</b></p>
             <p class="ls-pill"><span>Microphone</span><b id="st-mic">checking…</b></p>
             <p class="ls-pill"><span>Last checkpoint</span><b id="st-checkpoint">none yet</b></p>
             <p class="ls-pill"><span>Connection</span><b id="st-conn">online</b></p>
@@ -254,6 +255,13 @@
                 <div class="ls-g-body">
                     <label class="ls-field"><span>Engine</span>
                         <select id="runner-select" class="ls-select" title="Runner (chat model backend)"><option value="">Default runner</option></select></label>
+                    <label class="ls-field"><span>Answer depth</span>
+                        <select id="depth-select" class="ls-select" title="Answer depth (token mode, shared with the chat page)" aria-describedby="depth-help depth-note">
+                            <option value="auto">Auto (recommended)</option>
+                            <option value="lean">Quick</option>
+                            <option value="normal">Thorough</option></select></label>
+                    <p id="depth-help" class="ls-help">Auto: quick for automatic checkpoints; thorough when you press Analyze now or type a question. On local runners always thorough. Quick: fewer tokens, shorter searches (lean). Thorough: deeper repo searches, more tokens per call (normal).</p>
+                    <p id="depth-note" class="ls-help hidden" role="note">Each automatic checkpoint will use more tokens; the hourly call limit still applies.</p>
                 </div>
             </details>
 
@@ -325,7 +333,7 @@
         </div>
     </aside>
 
-    <script src="/static/js/listen.js?v=9"></script>
+    <script src="/static/js/listen.js?v=11"></script>
 </body>
 
 </html>

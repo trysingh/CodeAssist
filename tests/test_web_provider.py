@@ -190,3 +190,10 @@ def test_web_node_repo_scoped_auto_keeps_app_path(m, rg):
     with m.rn.runner_scope("claude_code"):
         out = asyncio.run(mgr._web_context_node(state))
     assert Web.called and out["web_native"] is False      # gather raised -> the node's own fallback, never an exception
+
+
+def test_codex_preamble_allows_the_apps_action_lines(m, tmp_path):
+    """The Codex preamble forbids Codex's own tools but must not forbid the app's ACTION-line tools (else: "I can't run the search tool")."""
+    for web in (False, True):
+        _, body = m.core.CodexAdapter("codex", "", web=web).build("Use ACTION lines.", "q", str(tmp_path))
+        assert "ACTION" in body and "allowed and expected" in body and "built-in tools" in body.replace("own tools", "built-in tools")

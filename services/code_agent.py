@@ -330,6 +330,21 @@ def _native_args(raw: str) -> Optional[dict]:
     return d if isinstance(d, dict) else None
 
 
+_REFUSES_TOOLS = re.compile(r"\b(can(?:no|['\u2019])?t|cannot|could(?:n['\u2019]t| not)|was(?:n['\u2019]t| not) able to|unable to|"
+                            r"not able to|don['\u2019]t have|do not have|no access)\b[^.\n]{0,80}"
+                            r"\b(tool|tools|search|lookup|grep|run|read|access|repositor(?:y|ies)|files?|snippets?|excerpts?|leads?)\b",
+                            re.IGNORECASE)
+TOOL_NUDGE = ("You CAN search this repository: the tools are the ACTION lines described in the system instructions, and the app runs them "
+              "for you. Write exactly one line such as\n"
+              'ACTION: {"tool": "grep", "args": {"pattern": "..."}}\n'
+              "now (no other text), then answer from what it returns.")
+
+
+def refuses_tools(reply: str) -> bool:
+    """True when a reply that contains no tool call claims the model cannot search / read / use tools."""
+    return bool(reply) and parse_action(reply) is None and bool(_REFUSES_TOOLS.search(reply))
+
+
 def strip_tool_calls(reply: str) -> str:
     """The reply without any tool-call text (ACTION line or native call), for when no more tool calls are allowed."""
     reply = _ACTION.split(reply or "")[0]
@@ -647,12 +662,20 @@ class CodeAgent:
     # ------------------------------------------------------------------ loop
     async def _loop(self, repo_id: str, msgs: list, tools: RepoTools, steps: int) -> str:
         """Tool calls until the model answers. `msgs` grows in place."""
+        nudged = False
         for left in range(steps, 0, -1):
             if tools.chars > budget("ask_obs_chars"):
                 break
             self._prepare(msgs, tools)
             reply = await self._reply(repo_id, msgs)
             act = parse_action(reply)
+            if act is None and not nudged and left == steps and refuses_tools(reply):
+                # Some runners (e.g. CLI subscription runners) read "do not use tools" in their own wrapper as a ban on ACTION lines and
+                # answer without searching. Remind them once, before any tool was used, that ACTION lines are how they search.
+                nudged = True
+                self._emit("model said it could not use the search tools; reminding it of the ACTION protocol (once)", "WARN")
+                msgs += [AIMessage(content=reply), HumanMessage(content=TOOL_NUDGE)]
+                continue
             if act is None:
                 return reply.strip()
             name, args, err = act

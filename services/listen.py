@@ -21,7 +21,12 @@ def build_analysis_prompt(transcript_window: str, checkpoint_summary: str, open_
         f"CHECKPOINT SO FAR (rolling summary):\n{(checkpoint_summary or '').strip() or '(none yet)'}\n\n"
         f"OPEN QUESTIONS ALREADY SUGGESTED (do not repeat them):\n{oq}\n\n"
         f"NEW TRANSCRIPT (most recent speech; may contain recognition errors and '[User asks]:' lines):\n{(transcript_window or '').strip()}\n\n"
-        "Reply with ONLY a JSON object (no prose, no markdown fences) with exactly these keys:\n"
+        "HOW TO WORK: when the discussion asks about the selected repository (its code, configuration, models, files, behaviour), "
+        "LOOK IT UP FIRST with the repository tools described in the system instructions (one ACTION line per reply; the app runs it and "
+        "returns the result). The snippets you were given are only leads: never answer a repository question from them alone and never "
+        "reply that you cannot identify something before you have searched. Prefer reading config/settings files and the code that uses them.\n\n"
+        "FINAL REPLY (only once you have the evidence, or when nothing needs looking up): ONLY a JSON object (no prose, no markdown fences, "
+        "no ACTION line) with exactly these keys:\n"
         '{"summary": string (updated rolling checkpoint summary, at most 120 words),\n'
         ' "questions": [{"text": string, "why": string}] (leading / clarifying questions the user should ASK the room, at most 3),\n'
         ' "responses": [{"topic": string, "answer": string}] (prepared answers to questions raised in the discussion, grounded in the repo / web),\n'

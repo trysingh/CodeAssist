@@ -121,7 +121,7 @@ class GeminiStt(SttProvider):
         )
 
     def transcribe(self, wav: bytes, lang_hint: str = "auto") -> SttResult:
-        model = (settings.aistudio_stt_model or "gemini-2.5-flash").strip()
+        model = (settings.aistudio_stt_model or "gemma-4-31b-it").strip()
         url = f"{GEMINI_BASE}/models/{model}:generateContent"
         body = {"contents": [{"role": "user", "parts": [{"text": self._prompt(lang_hint)},
                                                          {"inline_data": {"mime_type": "audio/wav", "data": base64.b64encode(wav).decode("ascii")}}]}],

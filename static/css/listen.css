@@ -202,6 +202,7 @@ body[data-state="active"] .ls-live-text { font-size: 1.3rem; }
 .ls-transcript p { margin: 0 0 .25rem; overflow-wrap: anywhere; }
 .ls-transcript .ls-ts { font-family: var(--mono); font-size: .75rem; color: var(--ls-muted); margin-right: .5rem; }
 .ls-transcript .ls-interim { color: var(--ls-muted); font-style: italic; }
+.ls-transcript .ls-tag { font-size: .7rem; color: var(--ls-muted); margin-left: .4rem; }
 
 /* ---- PAUSED hero, "Are you still there?" overlay */
 .ls-hero-paused { width: 100%; padding: 1.5rem 1rem; border: 8px double var(--a); border-radius: 24px; background: color-mix(in srgb, var(--a) 14%, var(--ls-soft)); }
@@ -311,6 +312,7 @@ body[data-state="setup"] .ls-legend { display: none; }
 .ls-g-body { padding: .2rem 1rem 1rem; display: flex; flex-direction: column; gap: .7rem; align-items: flex-start; }
 .ls-field { display: flex; flex-direction: column; gap: .3rem; width: 100%; font-size: .9rem; font-weight: 700; color: var(--ls-muted); }
 .ls-field input[type="range"] { width: 100%; min-height: 40px; accent-color: var(--q); }
+.ls-mode { font-size: .72rem; font-weight: 700; padding: .05rem .45rem; border-radius: 999px; border: 1px solid var(--ls-muted); color: var(--ls-muted); text-transform: none; letter-spacing: 0; }
 .ls-micnote { font-size: .85rem; color: var(--ls-muted); }
 .ls-voice { display: flex; flex-direction: column; gap: .7rem; width: 100%; align-items: flex-start; }
 .ls-attn-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: .7rem; width: 100%; }

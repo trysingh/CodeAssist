@@ -427,3 +427,54 @@ def test_a_wrong_fix_is_caught_by_the_real_sandbox(monkeypatch):
         out = await agent_for(Scripted(act("read", path="shop.py"), "Drop the discount.\n" + wrong), sb, store).answer(rid, "S", [])
         assert "did NOT pass" in out and "test_ten" in out            # the existing test catches it; the user is told
     run(go())
+
+
+# ----------------------------------------------------------------------------- runner says it "can't use tools" (Codex preamble)
+def test_refuses_tools_detection():
+    from services.code_agent import refuses_tools
+    assert refuses_tools("I can't run the repository's required search tool in this session, so I can't verify which ASR models are used.")
+    assert refuses_tools("I do not have access to the repository files.")
+    assert refuses_tools("I'm unable to read the files directly.")
+    # what Codex actually wrote (typographic apostrophes, "couldn't")
+    assert refuses_tools("I can\u2019t reliably tabulate the models from the repository excerpts provided.")
+    assert refuses_tools("I also couldn\u2019t run the repository lookup in this session.")
+    assert refuses_tools("I could not read the repository.") and refuses_tools("I wasn't able to search the code.")
+    # Listen Mode JSON reply seen on the phone: refusing from the leads without searching
+    assert refuses_tools('{"responses": [{"topic": "Models", "answer": "I can\u2019t identify the models for each activity from the retrieved snippets."}]}')
+    assert not refuses_tools(act("grep", pattern="asr"))                           # a tool call is never a refusal
+    assert not refuses_tools("The ASR provider is Whisper, configured in services/speech/providers.py.")
+    assert not refuses_tools("")
+
+
+def test_agent_reminds_a_refusing_model_once_then_it_searches():
+    async def go():
+        store, rid = await make()
+        llm = Scripted("I can't run the repository's required search tool in this session.",
+                       act("grep", pattern="def "), "Final answer from the code.")
+        out = await agent_for(llm, store=store).answer(rid, "S", [])
+        assert "Final answer from the code." in out
+        assert "No search tools were used" not in out                              # the reminder made it search
+        assert any("You CAN search this repository" in m for m in llm.seen[1])     # the 2nd call carried the reminder
+    run(go())
+
+
+def test_agent_reminds_only_once():
+    async def go():
+        store, rid = await make()
+        llm = Scripted("I cannot access the repository tools.", "I still cannot access the repository tools.")
+        out = await agent_for(llm, store=store).answer(rid, "S", [])
+        assert "I still cannot access the repository tools." in out and len(llm.seen) == 2
+    run(go())
+
+
+def test_real_codex_refusal_is_reminded_and_then_searches():
+    """The exact reply seen from chatgpt_codex in lean mode (curly apostrophes) must trigger the one-time reminder."""
+    seen = ("I can\u2019t reliably tabulate the models from the repository excerpts provided. They identify the ASR providers and some "
+            "configurable settings. I also couldn\u2019t run the repository lookup in this session.")
+    async def go():
+        store, rid = await make()
+        llm = Scripted(seen, act("grep", pattern="def "), "| Activity | Model |\n|---|---|\n| ASR | whisper |")
+        out = await agent_for(llm, store=store).answer(rid, "S", [])
+        assert "| ASR | whisper |" in out and "No search tools were used" not in out and len(llm.seen) >= 3
+    run(go())
+

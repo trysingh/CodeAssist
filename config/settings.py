@@ -369,7 +369,7 @@ class EngineSettings(BaseSettings):
     openai_stt_model: str = Field(default="gpt-4o-transcribe", validation_alias=AliasChoices("ENGINE_OPENAI_STT_MODEL", "OPENAI_STT_MODEL"))
     openai_compat_stt_model: str = Field(default="whisper-large-v3-turbo", validation_alias=AliasChoices("ENGINE_OPENAI_COMPAT_STT_MODEL", "OPENAI_COMPAT_STT_MODEL"))
     cf_stt_model: str = Field(default="@cf/openai/whisper-large-v3-turbo", validation_alias=AliasChoices("ENGINE_CF_STT_MODEL", "CF_STT_MODEL"))
-    aistudio_stt_model: str = Field(default="gemini-2.5-flash", validation_alias=AliasChoices("ENGINE_AISTUDIO_STT_MODEL", "AISTUDIO_STT_MODEL"))
+    aistudio_stt_model: str = Field(default="gemma-4-31b-it", validation_alias=AliasChoices("ENGINE_AISTUDIO_STT_MODEL", "AISTUDIO_STT_MODEL"))
     # Read replies aloud (optional, off by default). ollama = Ollama's OpenAI-style /v1/audio/speech with a TTS model (Phonon: Apple Silicon only
     # today); browser = the browser's speechSynthesis; off = never. On any server error the client falls back to speechSynthesis.
     tts_enabled: bool = Field(default=False, validation_alias=AliasChoices("ENGINE_TTS_ENABLED", "TTS_ENABLED"))

@@ -81,6 +81,11 @@ class ListenAnalyzeRequest(BaseModel):
     token_mode: str = ""
 
 
+class ListenJobRequest(ListenAnalyzeRequest):
+    """POST /api/v1/listen/jobs: the same fields plus a client-generated id ([A-Za-z0-9_-]{8,64}) that makes a retried create idempotent."""
+    client_job_id: str
+
+
 class VoiceTextRequest(BaseModel):
     """POST /api/v1/voice/refine (a browser-mode transcript) and /api/v1/voice/speak (text to read aloud)."""
     text: str

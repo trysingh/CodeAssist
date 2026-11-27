@@ -152,10 +152,11 @@
     }
 
     /** Merge one parsed analysis into the session (newest first, deduplicated, capped). Returns what was new: {questions, responses, actions, alerts, checkpoint}. */
-    function mergeAnalysis(session, analysis, nowMs) {
+    function mergeAnalysis(session, analysis, nowMs, mode) {
         ensureSession(session);
         const a = analysis || {}, now = nowMs || Date.now();
         const added = { questions: [], responses: [], actions: [], alerts: [], checkpoint: null };
+        const eff = mode === 'lean' || mode === 'normal' ? { mode } : {};      // effective token mode of this call; older items have none
         const str = v => (typeof v === 'string' ? v.trim() : '');
         if (str(a.summary) && normalizeKey(str(a.summary)) !== normalizeKey(session.summary)) {
             session.summary = str(a.summary);
@@ -174,7 +175,7 @@
         (Array.isArray(a.responses) ? a.responses : []).forEach(r => {
             const answer = str(r && r.answer); if (!answer) return;
             const topic = str(r.topic) || 'Response';
-            const it = { id: uid(now), ts: now, topic, answer };
+            const it = Object.assign({ id: uid(now), ts: now, topic, answer }, eff);
             if (push(session.responses, normalizeKey(topic + ' ' + answer.slice(0, 120)), it)) added.responses.push(it);
         });
         (Array.isArray(a.actions) ? a.actions : []).forEach(x => {
@@ -188,7 +189,7 @@
         }
         const counts = { questions: added.questions.length, responses: added.responses.length, actions: added.actions.length, alerts: added.alerts.length };
         if (added.checkpoint || counts.questions || counts.responses || counts.actions || counts.alerts)   // no blank history rounds
-            session.rounds.unshift({ id: uid(now), ts: now, ok: a.ok !== false, summary: added.checkpoint ? added.checkpoint.text : '', counts });
+            session.rounds.unshift(Object.assign({ id: uid(now), ts: now, ok: a.ok !== false, summary: added.checkpoint ? added.checkpoint.text : '', counts }, eff));
         ['questions', 'responses', 'actions', 'alerts', 'checkpoints', 'rounds'].forEach(k => { if (session[k].length > ITEM_CAP) session[k].length = ITEM_CAP; });
         return added;
     }
@@ -219,7 +220,7 @@
         s.checkpoints.forEach(c => L.push('- [' + fmtTime(c.ts) + '] ' + c.text));
         if (!s.checkpoints.length) L.push('_none_');
         L.push('', '## Transcript', '');
-        s.transcript.forEach(t => L.push('[' + fmtTime(t.ts) + '] ' + t.text));
+        s.transcript.forEach(t => L.push('[' + fmtTime(t.ts) + '] ' + t.text + (t.tag ? ' (' + t.tag + ')' : '')));
         return L.join('\n') + '\n';
     }
 
@@ -237,6 +238,8 @@
             'sr-stuck': () => mk('sr-stuck', 'Speech recognition keeps stopping', 'The browser keeps ending speech recognition, so listening was switched off. Click Restart.', ['restart_listening', 'use_server_mode']),
             'sr-network': () => mk('sr-network', 'Speech recognition lost its network', 'The browser speech service is unreachable. Check the connection and restart.', ['restart_listening', 'use_server_mode']),
             'offline': () => mk('offline', 'You are offline', 'No network. Listening continues locally and analysis resumes automatically when the connection returns.', ['retry'], 'warn'),
+            'offline-buffer': () => mk('offline-buffer', 'Offline: recording speech locally', 'Speech is saved on this device and transcribed by the server when the connection returns.', [], 'info'),
+            'offline-no-stt': () => mk('offline-no-stt', 'Offline: speech is not captured', "Offline: speech during the outage can't be captured (no server speech-to-text configured).", [], 'warn'),
             'no-repo': () => mk('no-repo', 'Choose a repository first', 'Pick a repository, or General (web), so answers can be grounded.', ['focus_repo']),
             'runner-unconfigured': () => mk('runner-unconfigured', 'Runner is not set up', (detail || 'The chosen runner is not configured on the server.') + ' Switch to the default runner.', ['default_runner', 'change_runner']),
             'tab-hidden': () => mk('tab-hidden', 'This tab has been in the background', 'Some browsers pause speech recognition in hidden tabs. Return to this tab to keep listening reliably.', ['restart_listening'], 'warn'),
@@ -886,10 +889,98 @@
         } catch (e) { warn('markdown', e); container.textContent = raw; }
     }
 
+    /** Answer depth -> the token_mode sent with one analyze call. depth: 'lean' | 'normal' | 'auto' (anything else = auto);
+     *  reason: why the call runs ('manual' = Analyze now, 'typed' = typed question, else automatic); runnerRemote: the runner is remote / paid. */
+    function tokenModeFor(depth, reason, runnerRemote) {
+        if (depth === 'lean' || depth === 'normal') return depth;
+        if (!runnerRemote) return 'normal';
+        return reason === 'manual' || reason === 'typed' ? 'normal' : 'lean';
+    }
+
+    /* ---- network resilience (pure): connection quality, backoff, the speech-clip queue, job / session resume */
+    const CONN_WINDOW_MS = 60000, JOB_MAX_AGE_MS = 45 * 60000, SESSION_RESUME_MS = 12 * 3600000;
+    const SEG_MAX_COUNT = 60, SEG_MAX_BYTES = 30 * 1024 * 1024, OFFLINE_BUFFER_MAX_MS = 120000, CLIENT_JOB_RE = /^[A-Za-z0-9_-]{8,64}$/;
+
+    /** samples: [{ts, ms, ok}] of listen requests. The last 60 s -> {samples (sorted), total, fails, medianMs, maxMs}. ms may be null (a transcribe: STT time is not network time); the median uses answered requests only. */
+    function connSummary(samples, nowMs) {
+        const w = (Array.isArray(samples) ? samples : []).filter(s => s && typeof s.ts === 'number' && nowMs - s.ts >= 0 && nowMs - s.ts <= CONN_WINDOW_MS).sort((a, b) => a.ts - b.ts);
+        const okMs = w.filter(s => s.ok && typeof s.ms === 'number').map(s => s.ms).sort((a, b) => a - b), n = okMs.length;
+        const all = w.filter(s => typeof s.ms === 'number').map(s => s.ms);
+        return { samples: w, total: w.length, fails: w.filter(s => !s.ok).length, medianMs: n ? (n % 2 ? okMs[(n - 1) / 2] : (okMs[n / 2 - 1] + okMs[n / 2]) / 2) : 0, maxMs: all.length ? Math.max.apply(null, all) : 0 };
+    }
+    /** 'offline' (the browser says so, or the last 3 requests failed) > 'unstable' (2+ failures, or 30 %+ with at least 3 requests) > 'slow' (median 1.5 s+, or any request over 8 s) > 'good'. online: navigator.onLine (default true). */
+    function connQuality(samples, nowMs, online) {
+        const c = connSummary(samples, nowMs);
+        if (online === false || (c.total >= 3 && c.samples.slice(-3).every(s => !s.ok))) return 'offline';
+        if (c.fails >= 2 || (c.total >= 3 && c.fails / c.total >= 0.3)) return 'unstable';
+        if (c.medianMs >= 1500 || c.maxMs > 8000) return 'slow';
+        return 'good';
+    }
+    /** attempt (0-based) -> min(cap, base * 2^attempt) */
+    function backoffMs(attempt, baseMs, capMs) { return Math.min(capMs, baseMs * Math.pow(2, Math.min(20, Math.max(0, Math.floor(Number(attempt) || 0))))); }
+    /** wait before the next job poll: 1.5 s growing by 0.5 s to 4 s while answers arrive; 2 s doubling to 15 s while polls fail */
+    function pollDelayMs(pollIdx, fails) { return fails > 0 ? backoffMs(fails - 1, 2000, 15000) : Math.min(4000, 1500 + 500 * Math.max(0, Math.floor(Number(pollIdx) || 0))); }
+    /** one /voice/transcribe answer -> 'ok' | 'retry' (network, timeout, 5xx, 429, a non-JSON 200) | 'unavailable' (the server says no STT: ok false, 404, 401, 403) | 'skip' (413 and other 4xx: this clip can never work) */
+    function transcribeOutcome(status, data) {
+        const st = Number(status) || 0;
+        if (st === 200) return data && data.ok === true ? 'ok' : (data && data.ok === false ? 'unavailable' : 'retry');
+        if (st === 0 || st === 408 || st === 429 || st >= 500) return 'retry';
+        if (st === 401 || st === 403 || st === 404) return 'unavailable';
+        return 'skip';
+    }
+    /** clips are kept in capture order (ts, then seq); the queue is a new array */
+    function queueInsert(queue, seg) {
+        const q = Array.isArray(queue) ? queue.slice() : [];
+        let i = q.length;
+        while (i > 0 && (q[i - 1].ts > seg.ts || (q[i - 1].ts === seg.ts && (q[i - 1].seq || 0) > (seg.seq || 0)))) i--;
+        q.splice(i, 0, seg);
+        return q;
+    }
+    const queueBytes = queue => (Array.isArray(queue) ? queue : []).reduce((n, s) => n + (Number(s && s.size) || 0), 0);
+    /** drop the OLDEST clips until at most maxCount clips / maxBytes remain -> {queue, dropped} */
+    function queueTrim(queue, maxCount, maxBytes) {
+        const q = Array.isArray(queue) ? queue.slice() : [], dropped = [];
+        let bytes = queueBytes(q);
+        while (q.length && (q.length > maxCount || bytes > maxBytes)) { const d = q.shift(); bytes -= Number(d.size) || 0; dropped.push(d); }
+        return { queue: q, dropped };
+    }
+    /** seconds of 16 kHz mono 16-bit audio in a wav of `size` bytes */
+    const segSeconds = size => Math.max(0, ((Number(size) || 0) - 44) / 32000);
+    /** the marker shown next to a transcript line: 'recovered' (offline buffer), 'delayed' (retried, or transcribed 45 s+ after capture), else '' */
+    function segmentTag(seg, nowMs) {
+        const s = seg || {};
+        return s.origin === 'offline' ? 'recovered' : ((s.tries > 0 || nowMs - (s.ts || nowMs) > 45000) ? 'delayed' : '');
+    }
+    /** puts a transcript line at its capture time (after lines with the same or an earlier ts); mutates and returns the list */
+    function insertByTime(list, item) {
+        let i = list.length;
+        while (i > 0 && list[i - 1].ts > item.ts) i--;
+        list.splice(i, 0, item);
+        return list;
+    }
+    /** the in-flight job saved with the session ({job_id, client_job_id, sent, startedAt, req}) -> 'none' | 'drop' (unusable) | 'restore' (older than the server keeps results: put the text back) | 'poll' | 'create' (killed before the create answered: re-send it, same client_job_id) */
+    function jobResumeDecision(job, nowMs) {
+        if (!job || typeof job !== 'object') return 'none';
+        if (!CLIENT_JOB_RE.test(String(job.client_job_id || '')) || typeof job.sent !== 'string' || !job.sent.trim()) return 'drop';
+        if (!(nowMs - (Number(job.startedAt) || 0) < JOB_MAX_AGE_MS)) return 'restore';
+        if (job.job_id) return 'poll';
+        return job.req && typeof job.req === 'object' ? 'create' : 'restore';
+    }
+    /** a stored session continues after a reload when it still has unanalysed text or a running job and was active in the last 12 h */
+    function shouldResumeSession(s, nowMs) {
+        if (!s || typeof s !== 'object') return false;
+        const job = s.job && typeof s.job === 'object' ? s.job : null;
+        if (!(job && job.client_job_id) && !(typeof s.pending === 'string' && s.pending.trim())) return false;
+        const tr = Array.isArray(s.transcript) && s.transcript.length ? s.transcript[s.transcript.length - 1].ts : 0;
+        return nowMs - Math.max(Number(s.startedAt) || 0, Number(tr) || 0, job ? Number(job.startedAt) || 0 : 0) < SESSION_RESUME_MS;
+    }
+
     const pure = { normalizeKey, isQuestionLike, shouldAnalyze, mergeAnalysis, sessionToMarkdown, errorToBanner, newSession, encodeWav, rms, listMics, resolveMic, micConstraints,
                    attentionSettings, attentionDue, attentionLabel, isLowContent, updateTopicState, callBudget, isStalled, uiState, ATTENTION_DEFAULTS, ANALYZE_GAP_MS, ANALYZE_MIN_CHARS,
                    toSpeakable, splitForSpeech, capSpeech, enqueueSpeech, isEcho, pickVoice, voiceSettings, isEmptySession,
-                   parseMarkdown, parseInline, renderMarkdownInto, renderInlineInto, safeHref, shortUrl };
+                   parseMarkdown, parseInline, renderMarkdownInto, renderInlineInto, safeHref, shortUrl, tokenModeFor,
+                   connSummary, connQuality, backoffMs, pollDelayMs, transcribeOutcome, queueInsert, queueTrim, queueBytes, segSeconds, segmentTag, insertByTime, jobResumeDecision, shouldResumeSession,
+                   SEG_MAX_COUNT, SEG_MAX_BYTES, OFFLINE_BUFFER_MAX_MS };
 
     /* ================================================================== page (skipped when there is no DOM, e.g. in node tests) */
     if (typeof document === 'undefined' || !document.getElementById('toggle-btn')) return pure;
@@ -899,7 +990,7 @@
     const icons = () => { try { if (root.lucide) root.lucide.createIcons(); } catch (_) { /* icons are decoration */ } };
 
     /* ---- persistence: localStorage (crag.* JSON, like the main page) with the crag_listen_prefs cookie as a fallback */
-    const PREF_KEYS = ['runner', 'listen.repo', 'listen.web', 'listen.theme', 'listen.tts', 'listen.sound', 'listen.mic', 'listen.attention', 'listen.voice', 'listen.ui'];
+    const PREF_KEYS = ['runner', 'tokenMode', 'listen.repo', 'listen.web', 'listen.theme', 'listen.tts', 'listen.sound', 'listen.mic', 'listen.attention', 'listen.voice', 'listen.ui'];
     const cookiePrefs = () => { try { const m = document.cookie.match(/(?:^|; )crag_listen_prefs=([^;]*)/); return m ? JSON.parse(decodeURIComponent(m[1])) || {} : {}; } catch (_) { return {}; } };
     const LS = {
         get(k, d) {
@@ -917,10 +1008,12 @@
 
     const GENERAL = '__general__';
     const L = {
-        listening: false, mode: 'browser', cfg: {}, repos: [], runners: [], defaultRunner: '', runner: LS.get('runner', ''), repo: LS.get('listen.repo', ''), web: LS.get('listen.web', 'auto'),
+        listening: false, mode: 'browser', cfg: {}, repos: [], runners: [], defaultRunner: '', serverTokenMode: '', depth: LS.get('tokenMode', ''), lastMode: '', runner: LS.get('runner', ''), repo: LS.get('listen.repo', ''), web: LS.get('listen.web', 'auto'),
         session: null, pending: '', overlap: '', lastAnalyzeAt: 0, questionPending: false, inFlight: false, queued: false, fails: 0, retryAt: 0, startedAt: 0,
-        choosing: false, recog: null, recogStart: 0, quickFails: 0, stream: null, ctx: null, proc: null, node: null, meterTimer: null, level: 0, upload: Promise.resolve(), hiddenTimer: null,
+        choosing: false, recog: null, recogStart: 0, quickFails: 0, stream: null, ctx: null, proc: null, node: null, meterTimer: null, level: 0, hiddenTimer: null,
         banners: {}, interim: '', spoken: new Set(),
+        net: [], connText: 'online', wake: {}, reconnecting: false, job: null, q: [], qBusy: false, qFails: 0, sttDown: false, netDown: false, netUpAt: 0, flaps: 0, probe: null,
+        offBuf: false, offBufMs: 0, offFull: false, offOpened: false, backlogFullAt: 0,
         mic: { id: '', label: '' }, mics: [], micPerm: false, micRestored: false, micOp: Promise.resolve(), micBrowserNoted: false, lostBusy: false,
         attn: attentionSettings(LS.get('listen.attention', null)), ot: { offTopic: false, streak: 0 }, calls: (() => { const v = LS.get('listen.calls', []), now = Date.now(); return Array.isArray(v) ? v.filter(t => typeof t === 'number' && now - t >= 0 && now - t < HOUR_MS) : []; })(),
         att: { lastInteraction: Date.now(), lastTouch: 0, hiddenSince: document.hidden ? Date.now() : 0, listenMs: 0, lastTick: Date.now(), lastAlive: 0, overlay: null, overlayUntil: 0, notif: null, paused: false, pause: null, budget: 'ok' },
@@ -929,7 +1022,10 @@
 
     /* ---- session storage */
     function loadSessions() { const v = LS.get('listen.sessions', []); return Array.isArray(v) ? v.filter(s => s && typeof s === 'object').map(ensureSession).filter(s => !isEmptySession(s)) : []; }
+    /** what survives a reload besides the session itself: unanalysed text and the in-flight analysis job */
+    function syncSession() { const s = L.session; if (!s) return; s.pending = L.pending; s.overlap = L.overlap; s.questionPending = !!L.questionPending; s.job = L.job || null; }
     function storeSession(all) {
+        syncSession();
         all = all.filter(s => s.id !== L.session.id);
         if (!isEmptySession(L.session)) all.unshift(L.session);
         all.length = Math.min(all.length, SESSION_CAP);
@@ -945,12 +1041,27 @@
             } catch (e) { warn('save', e); }
         }, 400);
     }
+    function flushSave() {
+        if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+        try { storeSession(loadSessions()); } catch (e) { warn('save', e); }
+    }
+    /** reload / tab kill: carry on with the stored session: unanalysed text, and the analysis job that was running (polled again, its result applied) */
+    function resumeSession(s) {
+        L.session = s; L.pending = typeof s.pending === 'string' ? s.pending : ''; L.overlap = typeof s.overlap === 'string' ? s.overlap : ''; L.questionPending = !!s.questionPending;
+        L.lastAnalyzeAt = Date.now(); L.interim = ''; L.ot = { offTopic: false, streak: 0 };
+        const job = s.job, d = jobResumeDecision(job, Date.now());
+        s.job = null; L.job = null;
+        if (d === 'restore') { L.pending = job.sent + L.pending; if (job.wasQuestion) L.questionPending = true; }
+        else if (d === 'poll' || d === 'create') { L.job = job; L.inFlight = true; analyzeStart = job.startedAt; setTimeout(() => runJob(job, true).catch(e => warn('resume', e)), 0); }
+        renderAll(); setOffTopicUI(); updateAnalyzing(); saveSoon();
+        toast('c', 'Resumed your last session.', 3000);
+    }
     function startSession() {
         stopReading();
         const id = 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
         L.session = newSession(id, Date.now());
         L.session.repo = L.repo; L.session.repoLabel = repoLabel(); L.session.runner = runnerLabel();
-        L.pending = ''; L.overlap = ''; L.lastAnalyzeAt = 0; L.questionPending = false; L.interim = '';
+        L.pending = ''; L.overlap = ''; L.lastAnalyzeAt = 0; L.questionPending = false; L.interim = ''; L.job = null;
         L.session.topic = String(LS.get('listen.topic', '') || '').slice(0, 200); L.ot = { offTopic: false, streak: 0 };
         renderAll(); setOffTopicUI(); saveSoon();
     }
@@ -961,7 +1072,7 @@
     const ICON_FB = { 'arrow-left': '\u2190', ear: '\u{1F442}', history: '\u{1F550}', settings: '\u2699', 'sun-moon': '\u263E', mic: '\u{1F3A4}', square: '\u25A0', sparkles: '\u2726', send: '\u27A4',
         info: '\u24D8', x: '\u2715', 'folder-git-2': '\u{1F4C1}', 'triangle-alert': '\u26A0', 'help-circle': '?', 'message-square-reply': '\u2713', 'clipboard-list': '\u2630', flag: '\u2691',
         loader: '\u25CC', 'volume-2': '\u{1F50A}', bell: '\u{1F514}', download: '\u2193', 'file-plus': '+', captions: '\u25A4', 'chevron-down': '\u25BE', 'message-circle-off': '\u2715',
-        'wifi-off': '\u2301', 'mic-off': '\u{1F507}', gauge: '\u25D4' };
+        'wifi-off': '\u2301', 'mic-off': '\u{1F507}', gauge: '\u25D4', 'signal-low': '\u2582', activity: '\u223F', upload: '\u2191' };
     function icon(name, cls) {
         const i = document.createElement('i'); i.setAttribute('data-lucide', name); i.className = 'ls-ico' + (cls ? ' ' + cls : ''); i.setAttribute('aria-hidden', 'true');
         i.appendChild(el('span', '', ICON_FB[name] || '\u2022')); return i;
@@ -973,7 +1084,18 @@
     const repoLabel = () => (L.repo === GENERAL ? 'General (web)' : ((L.repos.find(r => String(r.repo_id) === String(L.repo)) || {}).title || L.repo || ''));
     const runnerLabel = () => L.runner ? ((L.runners.find(r => r.name === L.runner) || {}).label || L.runner) : ('default' + (L.defaultRunner ? ' (' + L.defaultRunner + ')' : ''));
 
+    /* Answer depth: crag.tokenMode is shared with the chat page ('' = the server's TOKEN_MODE; auto | lean | normal) */
+    const DEPTH = { auto: 'Auto', lean: 'Quick', normal: 'Thorough' };
+    const depthNow = () => (DEPTH[L.depth] ? L.depth : (DEPTH[L.serverTokenMode] ? L.serverTokenMode : 'auto'));
+    const runnerRemote = () => !!(L.runners.find(r => r.name === (L.runner || L.defaultRunner)) || {}).remote;
+    function updateDepth() {
+        const d = depthNow(), sel = $('depth-select'); if (sel) sel.value = d;
+        const note = $('depth-note'); if (note) note.classList.toggle('hidden', !(d === 'normal' && runnerRemote()));
+        const m = d === 'auto' ? L.lastMode : d;
+        $('st-depth').textContent = (m ? (m === 'lean' ? 'Quick' : 'Thorough') + (d === 'auto' ? ' (Auto)' : '') : 'Auto');
+    }
     function updateStrip() {
+        updateDepth();
         $('st-repo').textContent = L.repo ? repoLabel() + (L.repo === GENERAL ? '' : ' (' + L.repo + ')') : 'none selected';
         $('st-runner').textContent = runnerLabel();
         $('st-mic').textContent = (L.mode === 'server' ? 'server speech-to-text' : (SR ? 'browser speech' : 'unavailable')) + (L.listening ? ' (on)' : '')
@@ -985,7 +1107,15 @@
         const rc = $('repo-chip-text'); if (rc) rc.textContent = L.repo ? repoLabel() : 'Choose';
         updateGroupValues(); updateAttnStrip(); applyUiState();
     }
-    function setConn(text) { $('st-conn').textContent = text; updateWarnings(); }
+    const CONN_CHIP = { slow: ['signal-low', 'Slow connection'], unstable: ['activity', 'Unstable connection'], offline: ['wifi-off', 'No connection'] };      // icon + text: never colour alone
+    const connLevel = () => connQuality(L.net, Date.now(), navigator.onLine !== false);
+    function renderConn() {
+        const e = $('st-conn'); if (!e) return;
+        const c = connSummary(L.net, Date.now());
+        e.textContent = L.connText + (c.total ? ' · ' + connLevel() + ' (' + (c.medianMs ? Math.round(c.medianMs) + ' ms median, ' : '') + c.fails + '/' + c.total + ' failed)' : '');
+    }
+    function updateConn() { renderConn(); updateWarnings(); }
+    function setConn(text) { L.connText = text; renderConn(); updateWarnings(); }
 
     /* ---- state-driven layout: ONE attribute on <body> (data-state) decides what is visible; CSS does the rest (see listen.css) */
     const BLOCKING = ['mic-denied', 'mic-lost', 'insecure-origin', 'no-speech-api', 'sr-stuck', 'sr-network', 'runner-unconfigured'];
@@ -1013,6 +1143,11 @@
         const host = $('warn-chips'); if (!host) return;
         const list = [], b = callBudget(L.calls, Date.now(), L.attn.maxCallsPerHour);
         if (navigator.onLine === false) list.push(['offline', 'wifi-off', 'Offline']);
+        else { const q = connLevel(); if (CONN_CHIP[q]) list.push(['conn', CONN_CHIP[q][0], CONN_CHIP[q][1]]); }
+        const waiting = L.qFails > 0 || L.q.length > 2 ? L.q.length : 0;
+        if (waiting) list.push(['queue', 'upload', waiting + ' speech clip' + (waiting === 1 ? '' : 's') + ' waiting']);
+        if (L.offBuf && L.offFull) list.push(['offbuf', 'mic', 'Offline buffer full']);
+        if (Date.now() - L.backlogFullAt < 60000) list.push(['backlog', 'triangle-alert', 'Audio backlog full \u2014 oldest speech dropped']);
         if (b.state === 'warn') list.push(['calls', 'gauge', 'Analyses ' + b.count + '/' + b.max]);
         else if (b.state === 'reached') list.push(['calls-max', 'gauge', 'Analysis limit reached']);
         if (MIC_PROBLEMS.some(id => !!L.banners[id])) list.push(['mic', 'mic-off', 'Microphone not available']);
@@ -1078,7 +1213,7 @@
         retry: ['Retry now', () => { L.retryAt = 0; clearBanner('server-unreachable'); analyze('retry'); }],
         retry_mic: ['Try the microphone again', () => { clearBanner('mic-denied'); clearBanner('mic-lost'); start(); }],
         restart_listening: ['Restart listening', () => { clearBanner('sr-stuck'); clearBanner('sr-network'); clearBanner('tab-hidden'); L.quickFails = 0; start(); }],
-        use_server_mode: ['Use server speech', () => { if (L.cfg && L.cfg.enabled) { L.cfg.mode = 'server'; clearBanner('no-speech-api'); clearBanner('sr-stuck'); clearBanner('sr-network'); start(); } else toast('a', 'Server speech-to-text is not configured (STT_PROVIDER). Use Chrome or Edge.'); }],
+        use_server_mode: ['Use server speech', () => { if (L.cfg && L.cfg.enabled) { L.cfg.mode = 'server'; L.sttDown = false; clearBanner('no-speech-api'); clearBanner('sr-stuck'); clearBanner('sr-network'); start(); } else toast('a', 'Server speech-to-text is not configured (STT_PROVIDER). Use Chrome or Edge.'); }],
         default_runner: ['Switch to default runner', () => { setRunner(''); ['runner', 'runner-unconfigured', 'quota', 'auth'].forEach(clearBanner); analyze('retry'); }],
         change_runner: ['Change AI engine', () => openFieldInSettings('engine', 'runner-select')],
         focus_repo: ['Choose repository', () => { if (L.listening) openFieldInSettings('answer', 'repo-select'); else openChooser(); }],
@@ -1143,7 +1278,9 @@
             const label = cardLabel(kind, it);
             const card = el('div', 'ls-card ls-' + P.cls + (fresh.has(it.id) ? ' ls-pop' : '') + (it.done ? ' ls-done' : ''));
             const head = el('div', 'ls-card-head');
-            head.appendChild(icon(P.ico)); head.appendChild(el('span', '', label)); head.appendChild(el('span', 'ls-card-time', fmtTime(it.ts)));
+            head.appendChild(icon(P.ico)); head.appendChild(el('span', '', label));
+            if (kind === 'responses' && it.mode) head.appendChild(modeChip(it.mode));
+            head.appendChild(el('span', 'ls-card-time', fmtTime(it.ts)));
             card.appendChild(head);
             if (kind === 'responses') { const tp = el('div', 'ls-card-body'); tp.style.fontWeight = '700'; renderInlineInto(tp, it.topic, MD); card.appendChild(tp); card.appendChild(mdBox('ls-card-body', it.answer)); }
             else card.appendChild(mdBox('ls-card-body', it.text));
@@ -1175,7 +1312,7 @@
         }
         const stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
         box.textContent = '';
-        lines.slice(-60).forEach(t => { const p = el('p'); p.appendChild(el('span', 'ls-ts', fmtTime(t.ts))); p.appendChild(document.createTextNode(t.text)); box.appendChild(p); });
+        lines.slice(-60).forEach(t => { const p = el('p'); p.appendChild(el('span', 'ls-ts', fmtTime(t.ts))); p.appendChild(document.createTextNode(t.text)); if (t.tag) p.appendChild(el('span', 'ls-tag', '(' + t.tag + ')')); box.appendChild(p); });
         if (L.interim) { const p = el('p', 'ls-interim', L.interim); box.appendChild(p); }
         if (stick) box.scrollTop = box.scrollHeight;
     }
@@ -1185,12 +1322,13 @@
         syncTopicUI();
     }
     function syncTopicUI() { const w = $('topic-wrap'), ti = $('topic-input'); if (w && ti) w.dataset.open = (ti.value || w.dataset.open === '1') ? '1' : '0'; }
+    const modeChip = m => el('span', 'ls-mode', m === 'lean' ? 'quick' : 'thorough');
     function renderHistory() {
         const rounds = $('history-rounds'), prev = $('history-sessions');
         rounds.textContent = ''; prev.textContent = '';
         ((L.session && L.session.rounds) || []).forEach(r => {
             const c = el('div', 'ls-card ls-c');
-            const h = el('div', 'ls-card-head'); h.appendChild(icon('flag')); h.appendChild(el('span', '', r.ok ? 'ROUND' : 'ROUND (unparsed)')); h.appendChild(el('span', 'ls-card-time', fmtTime(r.ts)));
+            const h = el('div', 'ls-card-head'); h.appendChild(icon('flag')); h.appendChild(el('span', '', r.ok ? 'ROUND' : 'ROUND (unparsed)')); if (r.mode) h.appendChild(modeChip(r.mode)); h.appendChild(el('span', 'ls-card-time', fmtTime(r.ts)));
             c.appendChild(h);
             c.appendChild(el('div', 'ls-card-why', r.counts.questions + ' questions, ' + r.counts.responses + ' responses, ' + r.counts.actions + ' actions, ' + r.counts.alerts + ' alerts'));
             if (r.summary) c.appendChild(mdBox('ls-card-body', r.summary));
@@ -1331,7 +1469,7 @@
     function updateAnalyzing() {
         const on = L.inFlight, s = Math.floor((Date.now() - analyzeStart) / 1000);
         ['analyzing', 'analyzing-off'].forEach(id => { $(id).classList.toggle('hidden', !on || (id === 'analyzing') === !L.listening); });
-        const t = 'Analyzing… ' + s + 's';
+        const t = 'Analyzing… ' + s + 's' + (L.reconnecting ? ' · reconnecting…' : '');
         $('analyzing-text').textContent = t; $('analyzing-off-text').textContent = t;
         applyUiState();
     }
@@ -1492,7 +1630,7 @@
     }
 
     /* server mode: simple RMS VAD, a segment ends after pause_ms of silence or ~15 s */
-    function startServerCapture() {
+    function startServerCapture(origin) {
         const sr = L.ctx.sampleRate, pauseMs = Math.max(600, Number(L.cfg.pause_ms) || 2500), maxMs = 15000, MIN_SAMPLES = sr * 0.4;
         const proc = L.ctx.createScriptProcessor(4096, 1, 1);
         L.proc = proc;
@@ -1506,7 +1644,12 @@
             if (n < MIN_SAMPLES) return;
             const pcm = new Float32Array(n); let k = 0; chunks.forEach(c => { pcm.set(c, k); k += c.length; });
             const wav = encodeWav(pcm, sr, 16000);
-            L.upload = L.upload.then(() => transcribe(wav)).catch(e => warn('upload', e));
+            if (origin === 'offline') {          // the offline buffer holds at most 2 minutes of audio
+                const ms = segSeconds(wav.length) * 1000;
+                if (L.offBufMs + ms > OFFLINE_BUFFER_MAX_MS) { L.offFull = true; updateWarnings(); return; }
+                L.offBufMs += ms;
+            }
+            queueSegment(wav, segStart, origin);
         };
         proc.onaudioprocess = e => {
             try {
@@ -1527,19 +1670,161 @@
         L.node.connect(proc); proc.connect(L.ctx.destination);
         L.flushSegment = flush;
     }
-    async function transcribe(wav) {
+    /* ---- network layer: every listen request is a connection-quality sample ({ts, ms, ok}); a transcribe's ms is null (STT time is not network time) */
+    const nap = (ms, key) => new Promise(resolve => { const t = setTimeout(fin, ms); function fin() { clearTimeout(t); if (L.wake[key] === fin) delete L.wake[key]; resolve(); } L.wake[key] = fin; });     // wakeAll() ends a wait early (back online)
+    const wakeAll = () => Object.keys(L.wake).forEach(k => { try { L.wake[k](); } catch (_) { /* gone */ } });
+    function netSample(ms, ok) {
+        const now = Date.now(); L.net.push({ ts: now, ms, ok: !!ok });
+        const cut = now - 2 * CONN_WINDOW_MS; while (L.net.length > 200 || (L.net.length && L.net[0].ts < cut)) L.net.shift();
+        updateConn();
+    }
+    /** fetch with a timeout (it covers reading the JSON body) -> {status, body}; throws on a network error / timeout. A 5xx, or a 200 that is not JSON (captive portal), counts as failed. */
+    async function netFetch(url, opts, timeoutMs, kind) {
+        const ac = new AbortController(), t0 = Date.now(), timer = setTimeout(() => ac.abort(), timeoutMs);
+        try {
+            const res = await fetch(url, Object.assign({}, opts, { signal: ac.signal }));
+            let body = null; try { body = await res.json(); } catch (_) { /* not JSON */ }
+            netSample(kind === 'transcribe' ? null : Date.now() - t0, res.status < 500 && !(res.ok && body === null));
+            return { status: res.status, body };
+        } catch (e) { netSample(Date.now() - t0, false); throw e; }
+        finally { clearTimeout(timer); }
+    }
+
+    /* ---- speech clips (server mode): a persistent queue (IndexedDB crag-listen / segments, memory only when IndexedDB is unavailable) that keeps capture order */
+    const TRANSCRIBE_TIMEOUT_MS = 30000;
+    let segSeq = 0;
+    const SegDB = (() => {
+        let dbp = null;
+        const open = () => dbp || (dbp = new Promise((resolve, reject) => {
+            try {
+                const rq = root.indexedDB.open('crag-listen', 1);
+                rq.onupgradeneeded = () => { rq.result.createObjectStore('segments', { keyPath: 'id', autoIncrement: true }); };
+                rq.onsuccess = () => resolve(rq.result); rq.onerror = () => reject(rq.error); rq.onblocked = () => reject(new Error('IndexedDB blocked'));
+            } catch (e) { reject(e); }
+        }));
+        const run = (mode, fn) => open().then(db => new Promise((resolve, reject) => {
+            const tx = db.transaction('segments', mode), rq = fn(tx.objectStore('segments'));
+            tx.oncomplete = () => resolve(rq && rq.result); tx.onerror = tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction failed'));
+        }));
+        return { getAll: () => run('readonly', s => s.getAll()), add: rec => run('readwrite', s => s.add(rec)), del: id => run('readwrite', s => s.delete(id)) };
+    })();
+    function qAdd(seg) {
+        L.q = queueInsert(L.q, seg);
+        const tr = queueTrim(L.q, SEG_MAX_COUNT, SEG_MAX_BYTES);
+        L.q = tr.queue;
+        tr.dropped.forEach(d => { d.done = true; if (d.id != null) SegDB.del(d.id).catch(() => { /* memory only */ }); });
+        if (tr.dropped.length) L.backlogFullAt = Date.now();
+        if (!seg.done) SegDB.add({ seq: seg.seq, ts: seg.ts, origin: seg.origin, size: seg.size, blob: seg.blob }).then(id => { if (seg.done) SegDB.del(id).catch(() => { /* gone */ }); else seg.id = id; }).catch(e => warn('idb', e));
+        updateWarnings();
+    }
+    function qRemove(seg) {
+        const i = L.q.indexOf(seg); if (i !== -1) L.q.splice(i, 1);
+        seg.done = true; if (seg.id != null) SegDB.del(seg.id).catch(e => warn('idb', e));
+        updateWarnings();
+    }
+    async function qLoad() {
+        try {
+            ((await SegDB.getAll()) || []).forEach(r => { if (r && r.blob) { L.q = queueInsert(L.q, r); segSeq = Math.max(segSeq, r.seq || 0); } else if (r && r.id != null) SegDB.del(r.id).catch(() => { /* gone */ }); });
+            const tr = queueTrim(L.q, SEG_MAX_COUNT, SEG_MAX_BYTES); L.q = tr.queue; tr.dropped.forEach(d => { d.done = true; SegDB.del(d.id).catch(() => { /* gone */ }); });
+        } catch (e) { warn('idb', e); }
+        updateWarnings(); if (L.q.length) drainQueue();
+    }
+    /** a captured speech clip (wav bytes) always goes through the queue: it is saved first, sent in order, retried with backoff, and never dropped on a network problem */
+    function queueSegment(wav, ts, origin) {
+        qAdd({ seq: ++segSeq, ts, origin: origin || 'live', size: wav.length, blob: new Blob([wav], { type: 'audio/wav' }), tries: 0 });
+        drainQueue();
+    }
+    /** one upload attempt -> {out: 'ok' | 'retry' | 'unavailable' | 'skip', status, data} */
+    async function transcribe(seg) {
         const fd = new FormData();
-        fd.append('audio', new Blob([wav], { type: 'audio/wav' }), 'speech.wav');
-        fd.append('runner', L.runner); fd.append('lang', 'auto');
-        let data = null, status = 0;
-        try { const res = await fetch('/api/v1/voice/transcribe', { method: 'POST', body: fd }); status = res.status; if (res.ok) data = await res.json(); } catch (e) { warn('transcribe', e); }
-        if (!L.listening) { if (data && data.ok && data.text) addFinal(data.text); return; }
-        if (data && data.ok) { if (data.text || data.transcript) addFinal(data.text || data.transcript); return; }
-        if (status === 413) return toast('a', 'A speech segment was too long for the server and was skipped.');
-        // all providers failed / none configured: continue with the browser's recognition
+        fd.append('audio', seg.blob, 'speech.wav'); fd.append('runner', L.runner); fd.append('lang', 'auto');
+        let r = null;
+        try { r = await netFetch('/api/v1/voice/transcribe', { method: 'POST', body: fd }, TRANSCRIBE_TIMEOUT_MS, 'transcribe'); } catch (e) { warn('transcribe', e); }
+        const status = r ? r.status : 0, data = r ? r.body : null;
+        return { out: transcribeOutcome(status, data), status, data };
+    }
+    async function drainQueue() {
+        if (L.qBusy) return;
+        L.qBusy = true;
+        try {
+            while (L.q.length) {
+                const seg = L.q[0], r = await transcribe(seg);
+                if (r.out === 'retry') {                      // not the server's answer about speech-to-text: keep the clip, try again later, in order
+                    seg.tries++; L.qFails++; if (r.status) seg.srvFails = (seg.srvFails || 0) + 1;
+                    if (seg.srvFails >= 12) { qRemove(seg); toast('a', 'A speech segment was skipped: the server kept failing on it.'); continue; }
+                    updateWarnings();
+                    await nap(backoffMs(L.qFails - 1, 2000, 30000), 'q');
+                    continue;
+                }
+                L.qFails = 0; qRemove(seg);
+                if (r.out === 'ok') { const d = r.data; if (d.text || d.transcript) addFinal(d.text || d.transcript, { ts: seg.ts, tag: segmentTag(seg, Date.now()) }); }
+                else if (r.out === 'skip') toast('a', r.status === 413 ? 'A speech segment was too long for the server and was skipped.' : 'A speech segment was rejected (HTTP ' + r.status + ') and skipped.');
+                else { sttUnavailable(r); break; }
+            }
+        } catch (e) { warn('drain', e); }
+        finally { L.qBusy = false; updateWarnings(); }
+    }
+    /** the server answered that speech-to-text cannot be used: continue with the browser's recognition (clips that were waiting cannot be transcribed) */
+    function sttUnavailable(r) {
+        const dropped = L.q.splice(0); dropped.forEach(d => { d.done = true; if (d.id != null) SegDB.del(d.id).catch(() => { /* gone */ }); });
+        L.sttDown = true;
+        if (!L.listening || L.mode !== 'server') { if (dropped.length) toast('a', dropped.length + ' speech clip' + (dropped.length === 1 ? '' : 's') + ' could not be transcribed: server speech-to-text is unavailable.'); return; }
         L.cfg.mode = 'browser';
-        if (SR) { banner('fallback-browser', { detail: ((data && data.errors) || [])[0] || (status ? 'HTTP ' + status : 'no answer') }); await stop(true); start(); }
+        if (SR) { banner('fallback-browser', { detail: ((r.data && r.data.errors) || [])[0] || (r.status ? 'HTTP ' + r.status : 'no answer') }); stop(true).then(() => start()); }
         else { banner('no-speech-api'); stop(true); }
+    }
+
+    /* ---- browser mode, network gone: record locally (same segmenter as server mode) into the same queue; the queue transcribes the clips when the connection is back */
+    const sttServerAvailable = () => !!(L.cfg && L.cfg.enabled && Array.isArray(L.cfg.providers) && L.cfg.providers.length) && !L.sttDown;
+    /** true when the outage is being buffered (the caller does nothing else); false: no server speech-to-text, or not in browser mode */
+    function beginNetDown() {
+        if (!L.listening || L.mode !== 'browser') return false;
+        if (L.netDown) return true;
+        if (!sttServerAvailable()) return false;
+        L.flaps = Date.now() - L.netUpAt < 20000 ? Math.min(L.flaps + 1, 3) : 0;      // the browser speech service keeps failing while our server is reachable: probe less often
+        L.netDown = true; stopRecognition();
+        startOfflineBuffer().catch(e => warn('offline-buffer', e));
+        startNetProbe(2000);
+        return true;
+    }
+    async function startOfflineBuffer() {
+        if (L.offBuf) return;
+        L.offBuf = true; L.offBufMs = 0; L.offFull = false;
+        try {
+            if (!(L.stream && L.ctx && L.node)) { await openMic(); L.offOpened = true; }
+            if (!L.offBuf || !L.listening) { stopOfflineBuffer(); return; }       // the network came back (or listening stopped) while the microphone opened
+            startServerCapture('offline');
+            banner('offline-buffer');
+        } catch (e) {
+            warn('offline-buffer', e); stopOfflineBuffer();
+            toast('a', "Offline: speech can't be recorded locally (" + ((e && e.message) || 'no microphone') + ').');
+        }
+    }
+    function stopOfflineBuffer() {
+        if (!L.offBuf) return;
+        L.offBuf = false; L.offFull = false;
+        try { if (L.flushSegment) L.flushSegment(); } catch (_) { /* nothing buffered */ }
+        L.flushSegment = null;
+        if (L.offOpened) { L.offOpened = false; closeMic(); }
+        else { try { if (L.proc) { L.proc.onaudioprocess = null; L.proc.disconnect(); } } catch (_) { /* closed */ } L.proc = null; }
+        clearBanner('offline-buffer'); updateWarnings();
+    }
+    function startNetProbe(delay) {
+        clearTimeout(L.probe);
+        L.probe = setTimeout(async () => {
+            L.probe = null;
+            if (!L.netDown) return;
+            let ok = false;
+            if (navigator.onLine !== false) { try { const r = await netFetch('/api/v1/listen/ping', { cache: 'no-store' }, 6000, 'ping'); ok = r.status === 200 && !!(r.body && r.body.ok); } catch (_) { /* still down */ } }
+            if (ok) netBackUp(); else startNetProbe(Math.min(30000, 4000 * Math.pow(2, L.flaps)));
+        }, delay);
+    }
+    function netBackUp() {
+        if (!L.netDown) return;
+        L.netDown = false; L.netUpAt = Date.now(); clearTimeout(L.probe); L.probe = null;
+        stopOfflineBuffer(); ['offline-no-stt', 'sr-network'].forEach(clearBanner);
+        if (L.listening && L.mode === 'browser') { L.quickFails = 0; if (!L.recog) startRecognition(); }
+        drainQueue();
     }
 
     /* browser mode: SpeechRecognition with auto-restart + backoff */
@@ -1562,12 +1847,12 @@
             const err = e && e.error;
             if (err === 'not-allowed' || err === 'service-not-allowed') { banner('mic-denied'); stop(true); }
             else if (err === 'audio-capture') { banner('mic-lost'); stop(true); }
-            else if (err === 'network') { banner('sr-network'); L.quickFails = 99; }
+            else if (err === 'network') { if (!beginNetDown()) { banner('sr-network'); L.quickFails = 99; } }      // with server speech-to-text the outage is recorded locally instead
         });
         rec.onend = safe('onend', () => {
             if (L.recog !== rec) return;
             L.interim = ''; renderTranscript();
-            if (!L.listening) return;
+            if (!L.listening || L.netDown) return;
             L.quickFails = (Date.now() - L.recogStart < 3000) ? L.quickFails + 1 : 0;
             if (L.quickFails >= 5) { banner(L.quickFails === 99 ? 'sr-network' : 'sr-stuck'); stop(true); return; }
             setTimeout(() => { try { if (L.listening && L.recog === rec && navigator.onLine !== false) startRecognition(); } catch (e2) { warn('restart', e2); } }, Math.min(3000, 250 * Math.pow(2, L.quickFails)));
@@ -1594,7 +1879,7 @@
             if (e && e.name === 'NotAllowedError') { banner('mic-denied'); closeMic(); return; }
             closeMic();
         }
-        L.listening = true; L.startedAt = Date.now(); L.quickFails = 0; L.att.lastAlive = Date.now();
+        L.listening = true; L.startedAt = Date.now(); L.quickFails = 0; L.att.lastAlive = Date.now(); L.netDown = false; L.offBuf = false;
         onResumed();
         micBrowserBanner();
         ['mic-denied', 'mic-lost', 'sr-stuck', 'sr-network', 'no-speech-api', 'no-repo', 'tab-hidden'].forEach(clearBanner);
@@ -1606,18 +1891,21 @@
         if (!L.listening && !L.recog && !L.stream) return;
         if (!interrupted) stopReading();
         const wasServer = L.mode === 'server';
-        if (wasServer && !interrupted && L.flushSegment) { try { L.flushSegment(); } catch (_) { /* nothing buffered */ } }
+        if ((wasServer || L.offBuf) && !interrupted && L.flushSegment) { try { L.flushSegment(); } catch (_) { /* nothing buffered */ } }
         L.listening = false; if (!interrupted) L.att.listenMs = 0;
         stopRecognition(); closeMic(); L.interim = ''; renderTranscript();
+        L.netDown = false; L.offBuf = false; L.offFull = false; L.offOpened = false; clearTimeout(L.probe); L.probe = null; clearBanner('offline-buffer');
         setListeningUI(false);
         if (!interrupted && L.pending.trim()) analyze('stop');      // the last words are not lost
     }
     const toggle = () => (L.listening ? stop(false) : start());
 
     /* ---- transcript + checkpointing */
-    function addFinal(text) {
-        const now = Date.now();
-        L.session.transcript.push({ ts: now, text }); if (L.session.transcript.length > TRANSCRIPT_CAP) L.session.transcript.splice(0, L.session.transcript.length - TRANSCRIPT_CAP);
+    /** opts: {ts (capture time of a queued clip), tag ('delayed' | 'recovered')}; the line goes in at its capture time, the text to analyze in arrival order */
+    function addFinal(text, opts) {
+        const o = opts || {}, item = { ts: o.ts || Date.now(), text };
+        if (o.tag) item.tag = o.tag;
+        insertByTime(L.session.transcript, item); if (L.session.transcript.length > TRANSCRIPT_CAP) L.session.transcript.splice(0, L.session.transcript.length - TRANSCRIPT_CAP);
         L.pending += text + '\n';
         if (isQuestionLike(text)) L.questionPending = true;
         renderTranscript(); saveSoon(); maybeAnalyze();
@@ -1631,7 +1919,65 @@
             if (reason) analyze(reason);
         } catch (e) { warn('maybeAnalyze', e); }
     }
-    async function analyze(reason) {
+    /* ---- analysis as a background job: create it (idempotent per client_job_id, so a retried create never makes a second model call), then poll.
+       A network error or timeout while polling never fails the analysis; only the overall deadline (runner timeout + 90 s) does. */
+    const JOB_CREATE_TIMEOUT_MS = 15000, JOB_POLL_TIMEOUT_MS = 10000, JOB_GRACE_MS = 90000;
+    const newClientJobId = () => 'j' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10) + (++seq).toString(36);
+    const runnerTimeoutMs = () => ((L.runners.find(r => r.name === (L.runner || L.defaultRunner)) || {}).timeout_s || 120) * 1000;
+    function setReconnecting(on) { if (L.reconnecting !== on) { L.reconnecting = on; updateAnalyzing(); } }
+    /** -> {kind: 'done', body} | {kind: 'error', status, body} (the job failed, or the create was rejected) | {kind: 'gone'} (expired / server restarted) | {kind: 'deadline'} */
+    async function driveJob(job, deadline, resumed) {
+        for (let attempt = 0; !job.job_id; attempt++) {
+            let r = null;
+            try { r = await netFetch('/api/v1/listen/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ client_job_id: job.client_job_id }, job.req)) }, JOB_CREATE_TIMEOUT_MS, 'job'); } catch (_) { /* network: retried below */ }
+            if (r && r.body && r.body.job_id && [200, 202, 409].indexOf(r.status) !== -1) { job.job_id = r.body.job_id; setReconnecting(false); flushSave(); break; }      // 409: this session already has a running job: attach to it
+            if (r && r.status >= 400 && r.status < 500 && [408, 409, 429].indexOf(r.status) === -1) return { kind: 'error', status: r.status, body: r.body };
+            setReconnecting(true);
+            if (Date.now() >= deadline) return { kind: 'deadline' };
+            await nap(backoffMs(attempt, 1000, 10000), 'job');
+        }
+        let idx = 0, fails = 0, first = !!resumed;
+        for (;;) {
+            if (!first) await nap(pollDelayMs(idx, fails), 'job');
+            first = false;
+            let r = null;
+            try { r = await netFetch('/api/v1/listen/jobs/' + encodeURIComponent(job.job_id), { cache: 'no-store' }, JOB_POLL_TIMEOUT_MS, 'job'); } catch (_) { /* keep polling */ }
+            if (r && r.status === 404) return { kind: 'gone' };
+            const b = r && r.status === 200 ? r.body : null;
+            if (b && b.status === 'done' && b.analysis) return { kind: 'done', body: b };
+            if (b && b.status === 'error') { const e = b.error || {}; return { kind: 'error', status: e.status || 500, body: e }; }
+            if (b && b.status === 'running') { fails = 0; setReconnecting(false); } else { fails++; setReconnecting(true); }
+            idx++;
+            if (Date.now() >= deadline) return { kind: 'deadline' };
+        }
+    }
+    async function runJob(job, resumed) {
+        const sent = job.sent, wasQuestion = job.wasQuestion, deadline = Math.max(job.startedAt + runnerTimeoutMs() + JOB_GRACE_MS, resumed ? Date.now() + 30000 : 0);
+        let ok = false, again = false;
+        const failed = status => { L.fails++; L.retryAt = Date.now() + ((status >= 500 || status === 499) ? Math.min(60000, 5000 * Math.pow(2, L.fails - 1)) : 30000); };     // 4xx needs the user: do not hammer the server
+        try {
+            const out = await driveJob(job, deadline, resumed);
+            if (out.kind === 'done') {
+                const body = out.body;
+                ok = true; L.fails = 0; L.retryAt = 0; L.lastAnalyzeAt = Date.now(); L.overlap = sent.slice(-OVERLAP_CHARS);
+                ['server-unreachable', 'timeout', 'unavailable', 'server-error', 'offline', 'quota', 'auth', 'runner', 'cancelled'].forEach(clearBanner);
+                L.lastMode = body.token_mode === 'lean' || body.token_mode === 'normal' ? body.token_mode : L.lastMode;
+                applyAnalysis(body.analysis, body.token_mode);
+                setConn('online');
+            } else if (out.kind === 'gone') { again = true; setConn('error'); }       // result expired or the server restarted: ask again with the same text
+            else if (out.kind === 'deadline') { showBanner(errorToBanner(504, { detail: 'No answer within ' + Math.round((deadline - job.startedAt) / 1000) + ' s.' })); setConn('error'); failed(504); }
+            else { const spec = errorToBanner(out.status, out.body); showBanner(spec); setConn('error: ' + spec.title); failed(out.status); }
+        } catch (e) {
+            warn('job', e); showBanner(errorToBanner(0)); setConn('error'); failed(0);
+        } finally {
+            L.job = null; L.inFlight = false; L.reconnecting = false; updateAnalyzing();
+        }
+        if (!ok) { L.pending = sent + L.pending; if (wasQuestion) L.questionPending = true; }     // nothing is lost: it goes with the next attempt
+        if (L.queued) { L.queued = false; if (ok) setTimeout(() => analyze('queued'), 0); }
+        if (again) setTimeout(() => analyze('retry'), 0);
+        flushSave(); updateStrip();      // at once: a reload right now must not find the finished job still stored
+    }
+    async function analyze(reason, via) {
         if (!L.repo) { banner('no-repo'); return; }
         if (L.att.paused && reason !== 'manual') return;
         if (L.inFlight) { L.queued = true; return; }
@@ -1642,39 +1988,15 @@
         const sent = L.pending, wasQuestion = L.questionPending;
         L.pending = ''; L.questionPending = false; L.inFlight = true; analyzeStart = Date.now(); setConn('analyzing'); updateAnalyzing(); recordCall();
         const openQ = L.session.questions.slice(0, 10).map(q => q.text);
-        const ac = new AbortController(), tmo = ((L.runners.find(r => r.name === (L.runner || L.defaultRunner)) || {}).timeout_s || 120) * 1000 + 15000;
-        const timer = setTimeout(() => ac.abort(), tmo);
-        let ok = false;
-        try {
-            const res = await fetch('/api/v1/listen/analyze', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ac.signal,
-                body: JSON.stringify({ repo_id: L.repo, session_id: L.session.id, transcript: (L.overlap ? L.overlap + '\n' : '') + sent, checkpoint: L.session.summary, open_questions: openQ, topic: (L.session.topic || '').trim().slice(0, 200), web: L.web, runner: L.runner }),
-            });
-            let body = null; try { body = await res.json(); } catch (_) { /* not JSON */ }
-            if (res.ok && body && body.analysis) {
-                ok = true; L.fails = 0; L.retryAt = 0; L.lastAnalyzeAt = Date.now(); L.overlap = sent.slice(-OVERLAP_CHARS);
-                ['server-unreachable', 'timeout', 'unavailable', 'server-error', 'offline', 'quota', 'auth', 'runner', 'cancelled'].forEach(clearBanner);
-                applyAnalysis(body.analysis);
-                setConn('online');
-            } else {
-                const spec = errorToBanner(res.status, body); showBanner(spec); setConn('error: ' + spec.title);
-                L.fails++; L.retryAt = Date.now() + ((res.status >= 500 || res.status === 499) ? Math.min(60000, 5000 * Math.pow(2, L.fails - 1)) : 30000);     // 4xx needs the user: do not hammer the server
-            }
-        } catch (e) {
-            const aborted = e && e.name === 'AbortError';
-            showBanner(aborted ? errorToBanner(504, { detail: 'No answer within ' + Math.round(tmo / 1000) + ' s.' }) : errorToBanner(0)); setConn('error');
-            L.fails++; L.retryAt = Date.now() + Math.min(60000, 5000 * Math.pow(2, L.fails - 1));
-        } finally {
-            clearTimeout(timer); L.inFlight = false; updateAnalyzing();
-        }
-        if (!ok) { L.pending = sent + L.pending; if (wasQuestion) L.questionPending = true; }     // nothing is lost: it goes with the next attempt
-        if (L.queued) { L.queued = false; if (ok) setTimeout(() => analyze('queued'), 0); }
-        saveSoon(); updateStrip();
+        const job = { job_id: '', client_job_id: newClientJobId(), sent, wasQuestion, startedAt: analyzeStart,
+            req: { repo_id: L.repo, session_id: L.session.id, transcript: (L.overlap ? L.overlap + '\n' : '') + sent, checkpoint: L.session.summary, open_questions: openQ, topic: (L.session.topic || '').trim().slice(0, 200), web: L.web, runner: L.runner, token_mode: tokenModeFor(depthNow(), via || reason, runnerRemote()) } };
+        L.job = job; flushSave();           // saved at once: after a reload / tab kill the job is picked up again
+        await runJob(job, false);
     }
-    function applyAnalysis(analysis) {
+    function applyAnalysis(analysis, mode) {
         const ts = updateTopicState(L.ot, analysis, L.attn);
         L.ot = ts;      // off-topic chatter keeps the checkpoint and alerts only: no question / response / action cards, toasts or sounds
-        const added = mergeAnalysis(L.session, ts.muted ? Object.assign({}, analysis, { questions: [], responses: [], actions: [] }) : analysis, Date.now());
+        const added = mergeAnalysis(L.session, ts.muted ? Object.assign({}, analysis, { questions: [], responses: [], actions: [] }) : analysis, Date.now(), mode);
         if (added.checkpoint) renderPanel('checkpoints', [added.checkpoint.id]); else renderPanel('checkpoints');
         ['questions', 'responses', 'actions', 'alerts'].forEach(k => renderPanel(k, added[k].map(x => x.id)));
         const nNew = added.questions.length + added.responses.length + added.actions.length + added.alerts.length;
@@ -1835,6 +2157,7 @@
             const r = await fetch('/api/v1/voice/config?runner=' + encodeURIComponent(L.runner));
             L.cfg = r.ok ? await r.json() : {};
         } catch (_) { L.cfg = {}; }
+        L.sttDown = false;
         L.mode = (L.cfg.enabled && L.cfg.mode === 'server') ? 'server' : 'browser';
         updateStrip();
     }
@@ -1844,7 +2167,7 @@
             const [rr, ru] = await Promise.all([fetch('/api/v1/repos'), fetch('/api/v1/runners')]);
             if (!rr.ok || !ru.ok) throw new Error('HTTP ' + (rr.ok ? ru.status : rr.status));
             L.repos = await rr.json(); const runners = await ru.json();
-            L.runners = runners.runners || []; L.defaultRunner = runners.default || '';
+            L.runners = runners.runners || []; L.defaultRunner = runners.default || ''; L.serverTokenMode = runners.token_mode || '';
         } catch (e) { failed = String(e && e.message || e); }
         if (failed) banner('lists-failed', { detail: failed });
         const rs = $('repo-select');
@@ -1860,6 +2183,7 @@
         L.runners.forEach(x => { const o = Object.assign(el('option', '', (x.label || x.name) + (x.remote ? ' ☁' : '') + (x.configured ? '' : ' (not set up)')), { value: x.name }); o.disabled = !x.configured; o.title = x.configured ? '' : (x.error || 'not configured'); ru.appendChild(o); });
         if (L.runner && !(L.runners.find(x => x.name === L.runner && x.configured)) && !failed) { L.runner = ''; LS.set('runner', ''); }     // saved runner is gone or no longer configured
         ru.value = L.runner;
+        updateDepth();
         await loadVoiceConfig();
         updateStrip();
     }
@@ -1961,8 +2285,8 @@
             $('sound-toggle').checked = LS.get('listen.sound', true) !== false;
             $('sound-toggle').addEventListener('change', safe('sound', () => { LS.set('listen.sound', $('sound-toggle').checked); updateGroupValues(); if ($('sound-toggle').checked) cue('r'); }));
             const sessions = loadSessions();
-            startSession();
-            if (!sessions.length) saveSoon();
+            if (sessions.length && shouldResumeSession(sessions[0], Date.now())) resumeSession(sessions[0]);
+            else { startSession(); if (!sessions.length) saveSoon(); }
             $('toggle-btn').addEventListener('click', safe('toggle', toggle));
             $('theme-btn').addEventListener('click', safe('theme', () => setTheme(document.documentElement.classList.contains('dark') ? 'light' : 'dark')));
             $('tts-toggle').addEventListener('change', safe('tts', () => { LS.set('listen.tts', $('tts-toggle').checked); updateGroupValues(); if (!$('tts-toggle').checked) stopReading(); }));
@@ -1979,13 +2303,14 @@
             document.querySelectorAll('#theme-seg button').forEach(b => b.addEventListener('click', safe('theme-seg', () => setTheme(b.dataset.theme))));
             $('runner-select').addEventListener('change', safe('runner', () => { L.retryAt = 0; setRunner($('runner-select').value); L.session.runner = runnerLabel(); ['runner', 'runner-unconfigured'].forEach(clearBanner); }));
             $('web-chips').addEventListener('click', safe('web', e => { const b = e.target.closest('button[data-web]'); if (b) setWeb(b.dataset.web); }));
+            $('depth-select').addEventListener('change', safe('depth', () => { L.depth = $('depth-select').value; LS.set('tokenMode', L.depth); updateStrip(); }));
             $('analyze-btn').addEventListener('click', safe('analyze', () => analyze('manual')));
             $('ask-form').addEventListener('submit', safe('ask', e => {
                 e.preventDefault();
                 const q = $('ask-input').value.trim(); if (!q) return;
                 $('ask-input').value = '';
                 const line = '[User asks]: ' + q;
-                L.session.transcript.push({ ts: Date.now(), text: line }); L.pending += line + '\n'; renderTranscript(); analyze('manual');
+                L.session.transcript.push({ ts: Date.now(), text: line }); L.pending += line + '\n'; renderTranscript(); saveSoon(); analyze('manual', 'typed');
             }));
             $('history-btn').addEventListener('click', safe('history', () => (openSheetName === 'history' ? closeSheet() : openSheet('history'))));
             $('history-close').addEventListener('click', safe('history-close', () => closeSheet()));
@@ -2008,10 +2333,11 @@
                 if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.code === 'KeyL' || (e.key || '').toLowerCase() === 'l')) { e.preventDefault(); toggle(); return; }
                 if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey && ['input', 'textarea', 'select', 'button', 'summary', 'a'].indexOf(tag) === -1 && !openSheetName && !L.choosing && !(e.target && e.target.isContentEditable)) { e.preventDefault(); toggle(); }
             }));
-            window.addEventListener('offline', safe('offline', () => { setConn('offline'); banner('offline'); }));
+            window.addEventListener('offline', safe('offline', () => { setConn('offline'); banner('offline'); if (L.listening && L.mode === 'browser' && !beginNetDown()) banner('offline-no-stt'); }));
             window.addEventListener('online', safe('online', () => {
-                setConn('online'); clearBanner('offline'); clearBanner('server-unreachable'); L.retryAt = 0;
-                if (L.listening && L.mode === 'browser' && !L.recog) { L.quickFails = 0; startRecognition(); }
+                setConn('online'); clearBanner('offline'); clearBanner('offline-no-stt'); clearBanner('server-unreachable'); L.retryAt = 0;
+                wakeAll(); if (L.netDown) startNetProbe(300); if (L.q.length) drainQueue();
+                if (L.listening && L.mode === 'browser' && !L.recog && !L.netDown) { L.quickFails = 0; startRecognition(); }
                 if (L.pending.trim()) analyze('retry');
             }));
             document.addEventListener('visibilitychange', safe('att-visibility', () => {     // before the handler below, which restarts recognition
@@ -2025,13 +2351,16 @@
             }));
             document.addEventListener('visibilitychange', safe('visibility', () => {
                 if (document.hidden && L.listening && L.mode === 'browser') { clearTimeout(L.hiddenTimer); L.hiddenTimer = setTimeout(() => { if (document.hidden && L.listening) banner('tab-hidden'); }, 60000); }
-                else { clearTimeout(L.hiddenTimer); clearBanner('tab-hidden'); if (L.listening && L.mode === 'browser' && !L.recog) startRecognition(); }
+                else { clearTimeout(L.hiddenTimer); clearBanner('tab-hidden'); if (L.listening && L.mode === 'browser' && !L.recog && !L.netDown) startRecognition(); }
             }));
             root.addEventListener('beforeunload', () => { try { if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; storeSession(loadSessions()); } } catch (_) { /* best effort */ } });
             safe('reading-init', initReading)();
             root.addEventListener('pagehide', safe('pagehide', stopReading));       // not on a mere visibility change: the voice keeps reading in the background
             safe('attention-init', initAttention)();
             setInterval(safe('tick', maybeAnalyze), 2000);
+            setInterval(safe('net-tick', updateConn), 5000);
+            setInterval(safe('ping', () => { if (L.listening && !L.inFlight && !L.qBusy) netFetch('/api/v1/listen/ping', { cache: 'no-store' }, 8000, 'ping').catch(() => { /* a failed ping is a sample */ }); }), 30000);
+            safe('queue-init', qLoad)();
             restoreGroups(); renderRepoOptions();
             setListeningUI(false);
             renderAll();

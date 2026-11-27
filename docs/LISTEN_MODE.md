@@ -15,12 +15,15 @@ A bar at the bottom (a floating Stop button on phones) has **Type a question...*
 **Where things live.** Header icons: **History** (Timeline of checkpoints, analysis rounds, earlier sessions, New session, Export), **Settings** (gear) and **Theme**. The (i) next to the status pill shows repository, AI engine,
 microphone, last checkpoint, connection, attention and calls this hour; warnings (offline, 80 % of the hourly cap, microphone not available, off-topic) also show as chips beside the pill.
 **Settings** has collapsed groups, each with a one-line help and its current value: *Answer from*, *AI engine*, *Web search* (auto / on / off), *Microphone*, *Sounds*, *Read aloud* (voice, speed, Test voice),
-*Attention & limits*, *Notifications*, *Theme*. It is a right-hand drawer on desktop and a full-height sheet on phones; Esc closes it and the groups you opened are remembered (`crag.listen.ui`).
+*Attention & limits*, *Notifications*, *Theme*. **AI engine** also has **Answer depth** (the chat page's token mode, stored in the same `crag.tokenMode`, so a choice on either page shows on the other): *Auto (recommended)* is quick (lean) for automatic checkpoints
+and thorough (normal) when you press **Analyze now** or type a question, and always thorough on local runners; *Quick* = fewer tokens and shorter searches; *Thorough* = deeper repo searches and more tokens per call.
+Choosing Thorough on a remote runner shows a note that each automatic checkpoint uses more tokens (the hourly call limit still applies). The (i) details show the depth, and each prepared response and History round carries a small
+"quick" / "thorough" chip (the mode the server actually used, returned as `token_mode` by `POST /api/v1/listen/analyze`). It is a right-hand drawer on desktop and a full-height sheet on phones; Esc closes it and the groups you opened are remembered (`crag.listen.ui`).
 The page's layout does not depend on the Tailwind or icon CDNs, so it also works on an offline LAN (icons fall back to text symbols).
 
 ## How it works
 - Speech-to-text follows `GET /api/v1/voice/config`: server mode (audio segments to your STT provider, see [VOICE_SETUP.md](VOICE_SETUP.md)) or the browser's
-  speech recognition (Chrome / Edge). If server transcription fails, the page switches to browser speech and says so.
+  speech recognition (Chrome / Edge). If the server answers that speech-to-text is unavailable, the page switches to browser speech and says so (a network problem does not switch: see Network resilience).
 - A checkpoint (`POST /api/v1/listen/analyze`) runs after about 25 s of new speech (120+ characters), at once when a question is heard
   ("?" or who / what / why / how / when / where / can / could / should / is / are / do / does / kya / kaise / kyun), or when you press **Analyze now**
   or type in **Ask about...**. One runs at a time; the transcript keeps growing locally if a call fails and is sent with the next attempt.
@@ -116,7 +119,21 @@ appears and the gap is logged in History > Timeline.
 **Why.** An open microphone in an empty room keeps transcribing whatever it hears (including other people's private conversations) and keeps calling the model. Stopping after a short, explicit question limits both the privacy exposure
 and the cost; nothing is stopped while someone is clearly using the page.
 
+## Network resilience (uneven mobile networks)
+Listen Mode keeps working when the connection comes and goes; nothing you said is lost and no model call is repeated.
+- **Analysis runs as a background job.** `POST /api/v1/listen/jobs` (the `analyze` fields + a client-generated `client_job_id`, `[A-Za-z0-9_-]{8,64}`) answers 202 `{job_id, status: "running"}` at once;
+  the page then polls `GET /api/v1/listen/jobs/{job_id}` (every 1.5 s growing to 4 s) for `{status: running | done | error, analysis, token_mode, error: {status, detail, kind}}`.
+  A retried create with the same `client_job_id` returns the existing job, so a lost response never starts a second model call; a different job while one runs for the session answers 409 with the running `job_id` (the page attaches to it).
+  Errors map like `/analyze` (quota 402, auth 401, timeout 504, unavailable 503, repository 404, anything else 500). Jobs live in server memory (30 min after they finish, at most 200, oldest finished first). `POST /api/v1/listen/analyze` still works unchanged.
+- **Polling never fails the analysis.** Network errors and timeouts while polling only slow it down (2 s doubling to 15 s, "reconnecting..." next to the Analyzing timer); the "Model timed out" banner appears only after the runner timeout + 90 s, and the text is put back for the next attempt.
+- **Reload, Android tab kill, coming back online.** The running job (`job_id`, `client_job_id`, the text sent) is saved with the session; after a reload the page polls it again and applies the result. If the server no longer has it (404), the text is analysed again. Unanalysed text (`pending`, overlap, question flag) is saved too and restored; a session with unanalysed text or a running job is continued on load (within 12 h).
+- **Server speech-to-text uploads are queued.** Each clip is saved in IndexedDB (`crag-listen` / `segments`; memory only if IndexedDB is unavailable), sent in order with a 30 s timeout and retried with backoff (2 s to 30 s) on a network error, timeout, 5xx or 429. Audio is never dropped and the page does **not** switch to browser speech on a network problem, only when the server answers that speech-to-text is unavailable.
+  Up to 60 clips / about 30 MB are kept (the oldest are dropped, chip "Audio backlog full - oldest speech dropped"). Transcripts are inserted in capture order, at their capture time, with a small "(delayed)" marker; the queue survives a reload and the chip "n speech clips waiting" shows while clips are stuck.
+- **Browser speech mode, network gone.** If `GET /api/v1/voice/config` lists server providers, the page records locally with the same segmenter (at most 2 minutes, then the chip "Offline buffer full"), stops when the server is reachable again (checked with `GET /api/v1/listen/ping`), resumes the browser recognition and lets the queue transcribe the clips ("(recovered)"). Without a server provider a banner says speech during the outage can't be captured.
+- **Connection quality.** Every listen request is a sample; over the last 60 s the page shows a chip next to the status pill (icon + text) only when it is not good: *Slow connection* (median 1.5 s or more, or a request over 8 s), *Unstable connection* (2 or more failures, or 30 % of at least 3 requests) or *No connection* (offline, or the last 3 requests failed). The (i) details always show it. While listening and idle a `ping` runs every 30 s.
+
 ## Privacy
 Audio goes only to the configured STT provider (server mode) or to the browser's own speech service (browser mode). The transcript and results are stored
 in this browser's localStorage (`crag.listen.sessions`, last 20 sessions) and every analysis round is saved as a `listen_<session>` thread in the database.
+Unanalysed text and the running analysis job are saved with the session; queued speech clips are kept in IndexedDB (`crag-listen`) until they are transcribed.
 Preferences use `crag.runner` (shared with the main page), `crag.listen.repo|web|theme|tts|attention|voice`, with the `crag_listen_prefs` cookie as a fallback. The meeting topic is also sent to the model with each analysis.
