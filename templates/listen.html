@@ -34,7 +34,7 @@
         href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500&display=swap"
         rel="stylesheet">
     <script src="https://unpkg.com/lucide@latest"></script>
-    <link rel="stylesheet" href="/static/css/listen.css?v=5">
+    <link rel="stylesheet" href="/static/css/listen.css?v=8">
 </head>
 
 <body class="bg-lightBg dark:bg-darkBg text-slate-900 dark:text-slate-100 min-h-[100dvh] font-sans antialiased">
@@ -45,6 +45,17 @@
     <!-- Toasts: polite for questions/responses, assertive for alerts -->
     <div id="toasts" class="ls-toasts" aria-live="polite"></div>
     <div id="toasts-alert" class="ls-toasts ls-toasts-alert" role="alert" aria-live="assertive"></div>
+
+    <!-- Now reading: while Read aloud speaks. Stop clears the queue; Esc or Ctrl/Cmd+Shift+S also stops -->
+    <div id="reading-bar" class="ls-reading hidden" role="region" aria-label="Now reading">
+        <span class="ls-reading-kind"><span id="rd-icon" aria-hidden="true"></span><span id="rd-label">QUESTION</span></span>
+        <span id="rd-title" class="ls-reading-title"></span>
+        <span id="rd-progress" class="ls-live-small"></span>
+        <span id="rd-queue" class="ls-live-small"></span>
+        <button id="rd-stop" type="button" class="ls-btn ls-reading-btn ls-stop">Stop</button>
+        <button id="rd-pause" type="button" class="ls-btn ls-reading-btn"><span id="rd-pause-label">Pause</span></button>
+        <button id="rd-skip" type="button" class="ls-btn ls-reading-btn">Skip</button>
+    </div>
 
     <!-- Top bar -->
     <header class="bg-lightCardBg dark:bg-cardBg border-b border-lightCardBorder dark:border-cardBorder px-3 py-2 flex flex-wrap items-center gap-2">
@@ -81,7 +92,7 @@
             <button id="new-session-btn" type="button" class="ls-btn" title="Start a fresh session (the current one stays in History)"><i data-lucide="file-plus" class="w-4 h-4"></i><span>New session</span></button>
             <label class="ls-btn cursor-pointer" title="Sound cues: two rising notes = question, one note = response, two equal notes = action, three falling notes = alert or problem"><input id="sound-toggle" type="checkbox" class="mr-1" checked><i data-lucide="bell-ring" class="w-4 h-4"></i><span>Sounds</span></label>
             <label class="ls-btn cursor-pointer" title="Automatically read new questions and alerts aloud"><input id="tts-toggle" type="checkbox" class="mr-1"><i data-lucide="volume-2" class="w-4 h-4"></i><span>Read aloud</span></label>
-            <button id="attn-btn" type="button" class="ls-btn" aria-controls="attn-panel" aria-expanded="false" title="Attention &amp; limits" aria-label="Attention and limits settings"><i data-lucide="settings" class="w-4 h-4"></i></button>
+            <button id="attn-btn" type="button" class="ls-btn" aria-controls="attn-panel" aria-expanded="false" title="Attention, limits &amp; voice" aria-label="Attention, limits and voice settings"><i data-lucide="settings" class="w-4 h-4"></i></button>
             <button id="theme-btn" type="button" class="ls-btn" title="Toggle light / dark" aria-label="Toggle light or dark theme"><i data-lucide="sun-moon" class="w-4 h-4"></i></button>
         </div>
     </header>
@@ -98,13 +109,19 @@
     </div>
 
     <!-- Attention & limits (gear icon): when to ask "Are you still there?", off-topic sensitivity, hourly call cap. Saved as crag.listen.attention -->
-    <section id="attn-panel" class="ls-attn hidden" aria-label="Attention and limits">
+    <section id="attn-panel" class="ls-attn hidden" aria-label="Attention, limits and voice">
         <div id="attn-fields" class="ls-attn-grid"></div>
         <p class="ls-attn-note">"off" switches a rule off. Without an answer to "Are you still there?" listening pauses: the microphone, speech recognition and analysis stop (the session is kept).</p>
         <div class="flex flex-wrap items-center gap-2 mt-2">
             <button id="attn-notify" type="button" class="ls-btn"><i data-lucide="bell" class="w-4 h-4"></i><span>Enable notifications</span></button>
             <span id="attn-notify-state" class="ls-live-small" role="status"></span>
             <span class="ls-live-small">A notification is only sent while this tab is in the background.</span>
+        </div>
+        <div id="voice-settings" class="flex flex-wrap items-end gap-2 mt-3">
+            <label class="ls-attn-field"><span>Read-aloud voice</span><select id="voice-select" class="ls-select"></select></label>
+            <label class="ls-attn-field"><span>Speed <b id="voice-rate-text">1.0x</b></span><input id="voice-rate" type="range" min="0.8" max="1.4" step="0.1" value="1"></label>
+            <button id="voice-test" type="button" class="ls-btn"><i data-lucide="volume-2" class="w-4 h-4"></i><span>Test voice</span></button>
+            <span class="ls-live-small">Esc or Ctrl/Cmd+Shift+S stops reading. Saved as crag.listen.voice.</span>
         </div>
     </section>
 
@@ -141,7 +158,7 @@
             <button id="toggle-btn" type="button" class="ls-toggle" aria-pressed="false">
                 <i data-lucide="mic" class="w-6 h-6"></i><span id="toggle-label">Start listening</span>
             </button>
-            <span class="text-xs text-slate-500 dark:text-slate-400">Space or Ctrl/Cmd+Shift+L</span>
+            <span class="text-xs text-slate-500 dark:text-slate-400">Space or Ctrl/Cmd+Shift+L &middot; Esc or Ctrl/Cmd+Shift+S stops reading</span>
             <label class="sr-only" for="topic-input">Meeting topic (optional)</label>
             <input id="topic-input" type="text" maxlength="200" autocomplete="off" placeholder="Meeting topic (optional, helps spot off-topic chatter)" class="ls-input min-w-[14rem] max-w-sm">
             <span id="analyzing-off" class="ls-chip hidden" role="status"><i data-lucide="loader" class="w-3.5 h-3.5 ls-spin"></i><span id="analyzing-off-text">Analyzing…</span></span>
@@ -216,7 +233,7 @@
         <div id="history-sessions" class="ls-list"></div>
     </aside>
 
-    <script src="/static/js/listen.js?v=5"></script>
+    <script src="/static/js/listen.js?v=8"></script>
 </body>
 
 </html>

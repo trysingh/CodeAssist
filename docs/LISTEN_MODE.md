@@ -31,6 +31,20 @@ Panels collapse; each has a count. **History** (one click) lists this session's 
 
 ## Keyboard
 `Space` (when not typing) and `Ctrl/Cmd+Shift+L`: start / stop. Cards have Copy, Mark done (actions) and Read aloud; the **Read aloud** toggle reads new questions and alerts automatically (off by default).
+`Esc` or `Ctrl/Cmd+Shift+S`: stop reading aloud (only while something is being read; the "Are you still there?" dialog keeps its own keys).
+
+## Reading aloud
+New questions and alerts (toggle **Read aloud**) and the **Read aloud** button on any card are spoken through the browser's voice. Auto-read items queue up instead of cutting each other off, and alerts jump ahead of questions. A card's own button interrupts and plays that card now (the queue continues after it); pressing it again says **Stop reading**.
+
+While something is read, a sticky **Now reading** bar at the bottom shows the card type, a short title, progress ("chunk 2/5"), "+2 queued", and the buttons **Stop** (clears the queue), **Pause / Resume** and **Skip** (next item); the card being read gets an outline. Long text is spoken as sentence chunks of up to about 200 characters (this also avoids Chrome cutting long speech off after ~15 s and makes Stop immediate); at most about 3000 characters are spoken, then "and more on screen". On Android, where pausing speech is unreliable, Pause stops and Resume restarts the current chunk.
+
+Reading also stops on: Read aloud switched off, Stop listening / PAUSED, a new session, and leaving the page. Switching tabs does not stop it. Using these controls counts as presence for the attention guard.
+
+**What is said.** Only the spoken copy is tidied; the screen text is unchanged. Links become "link to GitHub, repo-name" / "links to GitHub and MDN" / "3 links" (never paths or query strings; `[label](url)` speaks the label; localhost and IPs are "a local link"), emails "email to <domain>", fenced code "code block omitted, see screen", file names "listen J S file", long hashes and UUIDs "an ID", markdown marks and emoji are dropped, lists become sentences, and `&`, `e.g.`, `->`, `>=`, `~5`, `50%`, `2x`, `v1.2.3`, `2026-11-27`, `₹1,20,000` and `$5` are spoken out. Each item starts with its kind: "Question to ask", "Alert", "Prepared response on <topic>", "Action for <owner>".
+
+**No feedback into the transcript.** While reading (and for 800 ms after), browser-speech results that mostly match the spoken text (60 % of the words) are ignored, and in server mode audio segments captured meanwhile are not sent. The cost: something you say while the voice is reading, and that repeats its words, can be dropped.
+
+**Voice settings** (gear icon, "Attention, limits and voice"): voice list (default: a local English India, UK or US voice) and speed 0.8 to 1.4, with **Test voice**. Saved as `crag.listen.voice` (`{name, rate}`).
 
 ## Choosing a microphone
 The **Microphone** list in the header offers *System default* plus every input the browser reports (names appear after the first time you allow the microphone). The choice is remembered (`crag.listen.mic`, matched by device id, then by exact name when the browser changed the id). If the saved microphone is not found, Listen Mode uses the system default and shows a warning with **Choose microphone**.
@@ -97,4 +111,4 @@ and the cost; nothing is stopped while someone is clearly using the page.
 ## Privacy
 Audio goes only to the configured STT provider (server mode) or to the browser's own speech service (browser mode). The transcript and results are stored
 in this browser's localStorage (`crag.listen.sessions`, last 20 sessions) and every analysis round is saved as a `listen_<session>` thread in the database.
-Preferences use `crag.runner` (shared with the main page), `crag.listen.repo|web|theme|tts|attention`, with the `crag_listen_prefs` cookie as a fallback. The meeting topic is also sent to the model with each analysis.
+Preferences use `crag.runner` (shared with the main page), `crag.listen.repo|web|theme|tts|attention|voice`, with the `crag_listen_prefs` cookie as a fallback. The meeting topic is also sent to the model with each analysis.

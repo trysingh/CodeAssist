@@ -5,7 +5,7 @@
    Flow: Start -> mic (browser SpeechRecognition, or server mode: 16 kHz wav segments -> /api/v1/voice/transcribe) -> final lines accumulate ->
    checkpoint (POST /api/v1/listen/analyze) every ~25 s of new speech, at once when a question is heard, or on demand -> questions / responses /
    actions / alerts are merged into the dashboard. Every interruption shows a prominent banner with a corrective button.
-   All model / transcript text is rendered with textContent only (never innerHTML). Everything DOM-related is wrapped so it can never stop listening.
+   All model / transcript text is rendered with textContent / createElement only (never innerHTML); model markdown goes through parseMarkdown -> DOM nodes. Everything DOM-related is wrapped so it can never stop listening.
    ========================================================================== */
 (function (root, factory) {
     const api = factory(root);
@@ -128,6 +128,12 @@
                  questions: [], responses: [], actions: [], alerts: [], checkpoints: [], rounds: [], topic: '' };
     }
 
+    /** True when nothing was heard, typed or produced in the session (such sessions are not kept in History). */
+    function isEmptySession(s) {
+        if (!s) return true;
+        return !['transcript', 'questions', 'responses', 'actions', 'alerts', 'checkpoints', 'rounds'].some(k => Array.isArray(s[k]) && s[k].length) && !(typeof s.summary === 'string' && s.summary.trim());
+    }
+
     function ensureSession(s) {
         ['transcript', 'questions', 'responses', 'actions', 'alerts', 'checkpoints', 'rounds'].forEach(k => { if (!Array.isArray(s[k])) s[k] = []; });
         if (typeof s.summary !== 'string') s.summary = '';
@@ -141,7 +147,7 @@
         const a = analysis || {}, now = nowMs || Date.now();
         const added = { questions: [], responses: [], actions: [], alerts: [], checkpoint: null };
         const str = v => (typeof v === 'string' ? v.trim() : '');
-        if (str(a.summary)) {
+        if (str(a.summary) && normalizeKey(str(a.summary)) !== normalizeKey(session.summary)) {
             session.summary = str(a.summary);
             added.checkpoint = { id: uid(now), ts: now, text: session.summary };
             session.checkpoints.unshift(added.checkpoint);
@@ -170,8 +176,9 @@
             const it = { id: uid(now), ts: now, text: str(a.alert), kind: 'alert' };
             if (push(session.alerts, normalizeKey(it.text), it)) added.alerts.push(it);
         }
-        session.rounds.unshift({ id: uid(now), ts: now, ok: a.ok !== false, summary: session.summary,
-                                 counts: { questions: added.questions.length, responses: added.responses.length, actions: added.actions.length, alerts: added.alerts.length } });
+        const counts = { questions: added.questions.length, responses: added.responses.length, actions: added.actions.length, alerts: added.alerts.length };
+        if (added.checkpoint || counts.questions || counts.responses || counts.actions || counts.alerts)   // no blank history rounds
+            session.rounds.unshift({ id: uid(now), ts: now, ok: a.ok !== false, summary: added.checkpoint ? added.checkpoint.text : '', counts });
         ['questions', 'responses', 'actions', 'alerts', 'checkpoints', 'rounds'].forEach(k => { if (session[k].length > ITEM_CAP) session[k].length = ITEM_CAP; });
         return added;
     }
@@ -310,8 +317,569 @@
         return a;
     }
 
+    /* ---- spoken text (pure): the voice says a tidied copy of the card text (links, code, paths, markdown and symbols made speakable); the screen text never changes */
+    const SITE_NAMES = { 'github.com': 'GitHub', 'docs.python.org': 'Python docs', 'stackoverflow.com': 'Stack Overflow', 'learn.microsoft.com': 'Microsoft Learn',
+                         'developer.mozilla.org': 'MDN', 'en.wikipedia.org': 'Wikipedia', 'youtube.com': 'YouTube' };
+    const EXT_SPOKEN = { js: 'J S', mjs: 'M J S', ts: 'T S', py: 'Python', md: 'markdown', html: 'H T M L', css: 'C S S', json: 'JSON', yaml: 'YAML', yml: 'YAML', txt: 'text',
+                         sql: 'S Q L', sh: 'shell', toml: 'TOML', csv: 'C S V', xml: 'XML', pdf: 'P D F', ini: 'I N I', cfg: 'config', log: 'log' };
+    const EXT_RE = Object.keys(EXT_SPOKEN).join('|');
+    const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    const CURRENCY = { '₹': 'rupees', '$': 'dollars', '€': 'euros', '£': 'pounds' }, MAGNITUDE = { k: 'thousand', m: 'million', bn: 'billion', cr: 'crore' };
+    const SPEECH_PREFIX = { questions: 'Question to ask: ', alerts: 'Alert: ', checkpoints: 'Checkpoint: ' };
+    const URL_RE = /\b(?:https?:\/\/|www\.)[^\s<>"'`]+/gi, PH_RE = /\u0001(\d+)\u0002/g;
+    const BULLET = /^\s*(?:[-*+\u2022\u25AA\u25E6]|\d{1,3}[.)])\s+/;
+    const isIdLike = t => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(t) || (/^[A-Za-z0-9]{16,}$/.test(t) && /\d/.test(t));
+
+    /** getUserId / user_id / user-id -> "get User Id" */
+    function readable(id) { return String(id).replace(/\(\)$/, '').replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').replace(/[_\-]+/g, ' ').trim(); }
+    /** "listen.js" -> "listen J S file"; '' when it is not a file name with a known extension */
+    function fileSpoken(name) {
+        const m = /^([\w-]+)\.([A-Za-z0-9]{1,5})$/.exec(name), ext = m && m[2].toLowerCase();
+        if (!m || !EXT_SPOKEN[ext]) return '';
+        if (ext === 'js' && /^(node|next|nuxt|vue|react|express|three|d3|chart|alpine|ember|backbone|socket|p5|nest)$/i.test(m[1])) return m[1] + ' J S';     // Node.js, Vue.js: a library, not a file
+        return readable(m[1]) + ' ' + EXT_SPOKEN[ext] + ' file';
+    }
+    const pathSpoken = p => { const last = String(p).split(/[\\/]/).filter(Boolean).pop() || ''; return fileSpoken(last) || 'a file path'; };
+    /** hostname without www. as a friendly name; github.com/owner/repo -> "GitHub, repo"; '' = a local address. Paths, queries and fragments are never spoken. */
+    function siteOf(url) {
+        const parts = url.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split(/[?#]/)[0].split('/');
+        const host = parts[0].replace(/^.*@/, '').replace(/:\d*$/, '').toLowerCase().replace(/^www\./, '');
+        if (!host || host === 'localhost' || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || /^\[.*\]$/.test(host) || /\.(?:local|localhost|internal|lan)$/.test(host)) return '';
+        if (host === 'github.com' && parts[1] && parts[2]) return 'GitHub, ' + readable(parts[2].replace(/\.git$/, ''));
+        return SITE_NAMES[host] || host;
+    }
+    /** names of a run of consecutive links ('' = local) -> "link to GitHub" / "links to GitHub and MDN" / "3 links" */
+    function linkPhrase(names) {
+        if (names.length === 1) return names[0] ? 'link to ' + names[0] : 'a local link';
+        const uniq = names.filter((n, i) => names.indexOf(n) === i);
+        return names.length === 2 && uniq.length === 2 && uniq.every(Boolean) ? 'links to ' + uniq.join(' and ') : names.length + ' links';
+    }
+    function codeSpoken(c) {
+        c = c.trim();
+        if (isIdLike(c)) return 'an ID';
+        if (/^[A-Za-z]:\\/.test(c) || (/[\\/]/.test(c) && !/\s/.test(c))) return pathSpoken(c);
+        if (/^[\w.()-]+$/.test(c)) return fileSpoken(c) || readable(c).replace(/\./g, ' dot ').replace(/\s+/g, ' ');
+        return c;
+    }
+    /** one line ends with a stop so the voice pauses */
+    const endStop = x => (/[.!?…:;]["')\]]*$/.test(x) ? x : x + '.');
+    function tidySpeech(text) {
+        const urls = [];
+        let s = String(text == null ? '' : text).slice(0, 20000).replace(/\r\n?/g, '\n');
+        s = s.replace(/```[\s\S]*?(?:```|$)/g, '\n(code block omitted, see screen).\n');
+        s = s.replace(/!?\[([^\]]*)\]\(([^)\s]*)\)/g, (m, label, url) => (label.trim() ? label : url));
+        s = s.replace(URL_RE, m => {
+            let tail = '';
+            while (m) {
+                const last = m.slice(-1);
+                if (/[.,;:!?'"\]}]/.test(last) || (last === ')' && m.split(')').length > m.split('(').length)) { tail = last + tail; m = m.slice(0, -1); } else break;
+            }
+            urls.push(siteOf(m)); return '\u0001' + (urls.length - 1) + '\u0002' + tail;
+        });
+        s = s.replace(/\u0001\d+\u0002(?:\s*[,;]?\s*(?:(?:and|or)\s+)?\u0001\d+\u0002)*/g, run => linkPhrase((run.match(PH_RE) || []).map(p => urls[+p.slice(1, -1)])));
+        s = s.replace(/\b[\w.+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)\b/g, (m, d) => {
+            const labels = d.split('.'); labels.pop();
+            while (labels.length > 1 && /^(?:co|com|org|net|gov|ac|edu)$/i.test(labels[labels.length - 1])) labels.pop();
+            return 'email to ' + labels[labels.length - 1];
+        });
+        s = s.replace(/`([^`\n]+)`/g, (m, c) => codeSpoken(c));
+        s = s.replace(/\b[A-Za-z]:\\[^\s"'<>|*?]+/g, m => { const t = (/[.,;:!?)]+$/.exec(m) || [''])[0]; return pathSpoken(t ? m.slice(0, -t.length) : m) + t; });
+        s = s.replace(/(^|[\s(])((?:\.{1,2}|~)?\/[\w@+.-]+(?:\/[\w@+.-]+)+\/?)/gm, (m, pre, p) => { const t = (/[.,;:!?)]+$/.exec(p) || [''])[0]; return pre + pathSpoken(t ? p.slice(0, -t.length) : p) + t; });
+        s = s.replace(new RegExp('(^|[\\s(])([\\w@.-]+(?:\\/[\\w@.-]+)*\\/[\\w-]+\\.(?:' + EXT_RE + '))\\b', 'gim'), (m, pre, p) => pre + pathSpoken(p));
+        s = s.replace(new RegExp('\\b[\\w-]+\\.(?:' + EXT_RE + ')\\b', 'gi'), m => fileSpoken(m) || m);
+        s = s.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, 'an ID').replace(/\b[A-Za-z0-9]{16,}\b/g, m => (isIdLike(m) ? 'an ID' : m));
+        const out = []; let para = [];
+        const flush = () => { if (para.length) { out.push(para.join(' ')); para = []; } };
+        s.split('\n').forEach(line => {
+            if (/^\s*[-*_=]{3,}\s*$/.test(line) || (/-/.test(line) && /^\s*\|?[\s:|-]+\|?\s*$/.test(line))) { flush(); return; }     // rules and table separators
+            let l = line.replace(/^\s*>+\s?/, '');
+            const heading = /^\s{0,3}#{1,6}\s+/.test(l), bullet = BULLET.test(l), table = /^\s*\|.*\|\s*$/.test(l);
+            l = l.replace(/^\s{0,3}#{1,6}\s+/, '').replace(BULLET, '').replace(/^\s*\|/, '').replace(/\|\s*$/, '').replace(/\s*\|\s*/g, ', ').replace(/(\*\*|__|~~)/g, '').replace(/\*+/g, '').trim();
+            if (!l) { flush(); return; }
+            if (heading || bullet || table) { flush(); out.push(l); } else para.push(l);
+        });
+        flush();
+        s = out.map(endStop).join(' ');
+        s = s.replace(/&amp;/g, '&').replace(/&/g, ' and ')
+            .replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, (m, y, mo, d) => (+mo >= 1 && +mo <= 12 && +d >= 1 && +d <= 31 ? +d + ' ' + MONTHS[+mo - 1] + ' ' + y : m))
+            .replace(/([₹$€£])\s?(\d(?:[\d,]*\d)?(?:\.\d+)?)(?:\s?(k|m|bn|cr|million|billion|thousand|crore|lakh)\b)?/gi,
+                     (m, c, n, mag) => n + (mag ? ' ' + (MAGNITUDE[mag.toLowerCase()] || mag.toLowerCase()) : '') + ' ' + CURRENCY[c])
+            .replace(/\bRs\.?\s?(\d(?:[\d,]*\d)?(?:\.\d+)?)/g, '$1 rupees')
+            .replace(/\be\.g\b\.?/gi, 'for example').replace(/\bi\.e\b\.?/gi, 'that is').replace(/\b[eE]tc\.(?=\s+[A-Z]|\s*$)/g, 'et cetera.').replace(/\betc\b\.?/gi, 'et cetera').replace(/\bvs\b\.?/gi, 'versus')
+            .replace(/>=|≥/g, ' at least ').replace(/<=|≤/g, ' at most ').replace(/->|=>|→|⇒|➜|➔/g, ' to ')
+            .replace(/~(?=\s?\d)/g, 'about ').replace(/~/g, ' ').replace(/(\d)\s?%/g, '$1 percent').replace(/%/g, ' percent ')
+            .replace(/\b(\d+)x\b/g, '$1 times').replace(/\bx(?!86\b|64\b)(\d{1,2})\b/g, '$1 times')
+            .replace(/\bv(\d+(?:\.\d+)*)\b/g, 'version $1').replace(/\b([CF])#/g, '$1 sharp').replace(/#(\d+)/g, 'number $1').replace(/\s=\s/g, ' equals ')
+            .replace(/[\p{Extended_Pictographic}️‍✓✗]/gu, '').replace(/[`#*{}[\]^\\]/g, ' ');
+        return s.replace(/\s+/g, ' ').replace(/\s+([.,;:!?])/g, '$1').replace(/([.,;:!?])\1+/g, '$1').replace(/[,;:]+([.!?])/g, '$1').trim();
+    }
+    /** text -> what the voice should say. opts: {kind: 'questions'|'alerts'|'responses'|'actions'|'checkpoints', topic, owner}. Never throws: on any error the text is returned without its URLs. */
+    function toSpeakable(text, opts) {
+        try {
+            const o = opts || {}, body = tidySpeech(text);
+            if (!body) return '';
+            let prefix = SPEECH_PREFIX[o.kind] || '';
+            if (o.kind === 'responses') { const t = tidySpeech(o.topic).replace(/[.!?:;]+$/, ''); prefix = 'Prepared response' + (t ? ' on ' + t : '') + ': '; }
+            else if (o.kind === 'actions') { const w = tidySpeech(o.owner).replace(/[.!?:;]+$/, ''); prefix = 'Action' + (w ? ' for ' + w : '') + ': '; }
+            return prefix + body;
+        } catch (_) {
+            try { return String(text == null ? '' : text).replace(URL_RE, '').replace(/\s+/g, ' ').trim(); } catch (__) { return ''; }
+        }
+    }
+    /** sentence chunks of at most `max` (default 200) characters, packed greedily; long sentences break at clauses, then spaces, then mid-word */
+    function splitForSpeech(text, max) {
+        const lim = max > 20 ? max : 200, out = [];
+        let cur = '';
+        const push = piece => { if (cur && (cur + ' ' + piece).length > lim) { out.push(cur); cur = piece; } else cur = cur ? cur + ' ' + piece : piece; };
+        String(text == null ? '' : text).split(/(?<=[.!?…])\s+/).forEach(sent => {
+            sent = sent.trim();
+            if (!sent) return;
+            if (sent.length <= lim) { push(sent); return; }
+            sent.split(/(?<=[,;:])\s+/).forEach(cl => {
+                while (cl.length > lim) { const at = cl.lastIndexOf(' ', lim); const cut = at > 0 ? at : lim; push(cl.slice(0, cut).trim()); cl = cl.slice(cut).trim(); }
+                if (cl) push(cl);
+            });
+        });
+        if (cur) out.push(cur);
+        return out;
+    }
+    /** at most `max` characters (default 3000) are spoken; a cut ends at a sentence or word and says the rest is on screen */
+    function capSpeech(text, max) {
+        const s = String(text == null ? '' : text), lim = max > 50 ? max : 3000;
+        if (s.length <= lim) return s;
+        const head = s.slice(0, lim), stop = Math.max(head.lastIndexOf('. '), head.lastIndexOf('! '), head.lastIndexOf('? ')), sp = head.lastIndexOf(' ');
+        return (stop >= lim * 0.6 ? head.slice(0, stop + 1) : head.slice(0, sp > 0 ? sp : lim)).trim() + ' …and more on screen.';
+    }
+    /** adds {kind, text} to the speech queue: alerts go before the first non-alert (in arrival order), identical pending text is dropped. Mutates and returns the queue. */
+    function enqueueSpeech(queue, item) {
+        const q = Array.isArray(queue) ? queue : [];
+        if (!item || !String(item.text || '').trim()) return q;
+        const key = normalizeKey(item.text);
+        if (q.some(x => normalizeKey(x.text) === key)) return q;
+        if (item.kind === 'alerts') { let i = 0; while (i < q.length && q[i].kind === 'alerts') i++; q.splice(i, 0, item); } else q.push(item);
+        return q;
+    }
+    /** true when what the microphone heard is (mostly) our own voice: at least 2 words, 60 % of them found in the spoken text */
+    function isEcho(heard, spoken) {
+        const words = normalizeKey(heard).split(' ').filter(Boolean), said = new Set(normalizeKey(spoken).split(' ').filter(Boolean));
+        return words.length >= 2 && said.size > 0 && words.filter(w => said.has(w)).length / words.length >= 0.6;
+    }
+    /** saved voice name when present, else a local en-IN, en-GB, en-US voice (in that order), else null (the browser default) */
+    function pickVoice(voices, name) {
+        const list = Array.isArray(voices) ? voices.filter(v => v && v.name) : [];
+        const named = name ? list.find(v => v.name === name) : null;
+        if (named) return named;
+        let best = null, top = 0;
+        list.forEach(v => {
+            const i = ['en-in', 'en-gb', 'en-us'].indexOf(String(v.lang || '').toLowerCase().replace('_', '-'));
+            const score = i < 0 ? 0 : (v.localService ? 10 : 0) + 3 - i;
+            if (score > top) { best = v; top = score; }
+        });
+        return best;
+    }
+    /** saved {name, rate} -> valid settings (rate 0.8 to 1.4, default 1) */
+    function voiceSettings(saved) {
+        const v = (saved && typeof saved === 'object') ? saved : {}, r = Number(v.rate);
+        return { name: typeof v.name === 'string' ? v.name.slice(0, 200) : '', rate: isFinite(r) && r > 0 ? Math.round(Math.min(1.4, Math.max(0.8, r)) * 100) / 100 : 1 };
+    }
+
+    /* ---- markdown (pure parser + DOM builder). Model text becomes a small AST, then DOM built with createElement/textContent only (never innerHTML).
+       Links: only http(s)/mailto become anchors. Limits keep it linear: 20k chars, nesting caps, bounded URL scans, delimiter lists with no re-scans. */
+    const MD_MAX = 20000, MD_DEPTH = 5, MD_INLINE_DEPTH = 6, MD_URL_MAX = 2000, MD_DEST_MAX = 1000;
+    const MD_PUNCT = /[\p{P}\p{S}]/u, MD_WORD = /[\p{L}\p{N}]/u, MD_ESCAPABLE = /[!-\/:-@\[-`{-~]/;
+
+    /** a link target allowed to become an anchor (http, https, mailto), cleaned; '' otherwise (javascript:, data:, file:, relative ...) */
+    function safeHref(url) {
+        const u = String(url == null ? '' : url).trim();
+        if (!/^(?:https?:\/\/[^\s\/?#\\]+|mailto:[^\s@]+@[^\s@]+)/i.test(u)) return '';
+        return u.replace(/[\u0000- \u007f"<>`]/g, c => encodeURIComponent(c));
+    }
+    function linkHost(href) {
+        try { const u = new URL(href); return u.protocol === 'mailto:' ? '' : u.hostname; }
+        catch (_) { const m = /^https?:\/\/([^\/?#:\\]+)/i.exec(href); return m ? m[1].toLowerCase() : ''; }
+    }
+    /** short display text for a bare URL: host + path (+ query), no scheme, cut at 50 chars */
+    function shortUrl(href) {
+        let s;
+        if (/^mailto:/i.test(href)) s = href.slice(7).split('?')[0];
+        else { try { const u = new URL(href); s = u.hostname + (u.pathname === '/' ? '' : u.pathname) + u.search; } catch (_) { s = href.replace(/^https?:\/\//i, ''); } }
+        return s.length > 50 ? s.slice(0, 49) + '…' : s;
+    }
+    const mdLink = (href, kids, title, bare) => ({ t: 'link', href, title: title || '', host: linkHost(href), bare: !!bare, c: kids });
+
+    /** "(dest "title")" starting at src[p] === '(' -> {url, title, end} or null (scans at most MD_URL_MAX chars) */
+    function parseDest(src, p) {
+        const n = src.length, lim = Math.min(n, p + MD_DEST_MAX);
+        let i = p + 1, url = '', title = '';
+        while (i < lim && (src[i] === ' ' || src[i] === '\t')) i++;
+        if (src[i] === '<') {
+            const e = src.indexOf('>', i);
+            if (e < 0 || e > lim || src.slice(i, e).indexOf('\n') >= 0) return null;
+            url = src.slice(i + 1, e); i = e + 1;
+        } else {
+            const st = i; let depth = 0;
+            while (i < lim) {
+                const c = src[i];
+                if (c === ' ' || c === '\t' || c === '\n') break;
+                if (c === '\\' && i + 1 < lim) { i += 2; continue; }
+                if (c === '(') depth++;
+                else if (c === ')') { if (!depth) break; depth--; }
+                i++;
+            }
+            url = src.slice(st, i).replace(/\\([!-\/:-@\[-`{-~])/g, '$1');
+        }
+        while (i < lim && (src[i] === ' ' || src[i] === '\t')) i++;
+        const q = src[i];
+        if (q === '"' || q === "'" || q === '(') {
+            const e = src.indexOf(q === '(' ? ')' : q, i + 1);
+            if (e < 0 || e > lim) return null;
+            title = src.slice(i + 1, e); i = e + 1;
+            while (i < lim && (src[i] === ' ' || src[i] === '\t')) i++;
+        }
+        return src[i] === ')' ? { url, title, end: i + 1 } : null;
+    }
+
+    const MD_AUTO = /<((?:https?:\/\/|mailto:)[^\s<>]{1,2000})>/iy, MD_MAIL = /<([^\s@<>]{1,100}@[^\s@<>]{1,200}\.[^\s<>]{1,100})>/y;
+    /** inline markdown -> nodes: {t:'text',v} {t:'br'} {t:'code',v} {t:'b'|'i'|'s',c} {t:'link',href,title,host,bare,c}. One pass over a node list and a delimiter list (no backtracking). */
+    function parseInline(input) {
+        const src = String(input == null ? '' : input).slice(0, MD_MAX), n = src.length;
+        const head = { t: 'text', v: '' }, dHead = {};
+        let tail = head, dTail = dHead, buf = '', i = 0, ticks = null;
+        const brackets = [];
+        const push = nd => { nd.prev = tail; nd.next = null; tail.next = nd; tail = nd; return nd; };
+        const flush = () => { if (buf) { push({ t: 'text', v: buf }); buf = ''; } };
+        const unNode = nd => { nd.prev.next = nd.next; if (nd.next) nd.next.prev = nd.prev; else tail = nd.prev; };
+        const unDelim = d => { d.dprev.dnext = d.dnext; if (d.dnext) d.dnext.dprev = d.dprev; else dTail = d.dprev; };
+        const nextTicks = (from, k) => {      // start of the next backtick run of exactly k at or after `from`; each length keeps a forward-only cursor
+            if (!ticks) { ticks = {}; const re = /`+/g; let m; while ((m = re.exec(src))) (ticks[m[0].length] = ticks[m[0].length] || { p: [], at: 0 }).p.push(m.index); }
+            const q = ticks[k]; if (!q) return -1;
+            while (q.at < q.p.length && q.p[q.at] < from) q.at++;
+            return q.at < q.p.length ? q.p[q.at] : -1;
+        };
+        const stripLinks = list => { const out = []; list.forEach(x => { if (x.t === 'link') stripLinks(x.c).forEach(y => out.push(y)); else { if (x.c) x.c = stripLinks(x.c); out.push(x); } }); return out; };
+        const depthOf = list => list.reduce((m, x) => Math.max(m, x.dep || 0), 0);
+        const plain = list => list.map(x => x.c ? plain(x.c) : (x.v || '')).join('');
+        const processEmphasis = bottom => {
+            const stopAt = {};
+            let c = bottom.dnext;
+            while (c) {
+                if (!c.close) { const nx = c.dnext; if (!c.open) unDelim(c); c = nx; continue; }
+                let o = c.dprev, use = 0;
+                const stop = stopAt[c.ch];
+                while (o && o !== bottom && o !== stop) {
+                    if (o.ch === c.ch && o.open) { use = (o.n >= 2 && c.n >= 2) ? 2 : (c.ch === '~' ? 0 : 1); if (use) break; }
+                    o = o.dprev;
+                }
+                if (!use || !o || o === bottom || o === stop) { stopAt[c.ch] = c.dprev; const nx = c.dnext; c.close = false; if (!c.open) unDelim(c); c = nx; continue; }
+                const kids = []; for (let x = o.next; x !== c; x = x.next) kids.push(x);
+                const dep = depthOf(kids) + 1;
+                if (dep > MD_INLINE_DEPTH) { o.open = false; if (!o.close) unDelim(o); continue; }       // too deeply nested: leave those markers literal
+                const wrap = { t: use === 2 ? (c.ch === '~' ? 's' : 'b') : 'i', c: kids, dep, prev: o, next: c };
+                o.next = wrap; c.prev = wrap; o.dnext = c; c.dprev = o;
+                o.n -= use; c.n -= use; o.v = o.ch.repeat(o.n); c.v = c.ch.repeat(c.n);
+                if (!o.n) { unNode(o); unDelim(o); }
+                if (!c.n) { const nx = c.dnext; unNode(c); unDelim(c); c = nx; }
+            }
+            dTail = bottom; bottom.dnext = null;
+        };
+        while (i < n) {
+            const ch = src[i];
+            if (ch === '\\') {
+                const nx = src[i + 1];
+                if (nx === '\n') { flush(); push({ t: 'br' }); i += 2; }
+                else if (nx && MD_ESCAPABLE.test(nx)) { buf += nx; i += 2; }
+                else { buf += ch; i++; }
+            } else if (ch === '\n') {
+                buf = buf.trimEnd(); flush(); push({ t: 'br' }); i++;
+                while (src[i] === ' ' || src[i] === '\t') i++;
+            } else if (ch === '`') {
+                let k = 1; while (src[i + k] === '`') k++;
+                const j = nextTicks(i + k, k);
+                if (j < 0) { buf += src.slice(i, i + k); i += k; continue; }
+                let code = src.slice(i + k, j).replace(/\n/g, ' ');
+                if (code.length > 2 && code[0] === ' ' && code[code.length - 1] === ' ' && code.trim()) code = code.slice(1, -1);
+                flush(); push({ t: 'code', v: code }); i = j + k;
+            } else if (ch === '<') {
+                MD_AUTO.lastIndex = i; let m = MD_AUTO.exec(src), url = m && m[1];
+                if (!m) { MD_MAIL.lastIndex = i; m = MD_MAIL.exec(src); url = m && 'mailto:' + m[1]; }
+                const href = m ? safeHref(url) : '';
+                if (href) { flush(); push(mdLink(href, [{ t: 'text', v: shortUrl(href) }], '', true)); i += m[0].length; } else { buf += ch; i++; }
+            } else if ((ch === 'h' || ch === 'H') && !(i && MD_WORD.test(src[i - 1])) && /^https?:\/\//i.test(src.slice(i, i + 8))) {
+                let e = i + 8; const inLabel = brackets.length > 0;
+                while (e < n && e - i < MD_URL_MAX && !/[\s<>"`]/.test(src[e]) && !(inLabel && src[e] === ']')) e++;
+                let url = src.slice(i, e), open = 0, close = 0;
+                for (let q = 0; q < url.length; q++) { if (url[q] === '(') open++; else if (url[q] === ')') close++; }
+                for (;;) {      // trailing punctuation is not part of the URL; a closing ) is kept only when balanced (wikipedia)
+                    const last = url[url.length - 1];
+                    if (last && '.,;:!?\'*_~'.indexOf(last) >= 0) url = url.slice(0, -1);
+                    else if (last === ')' && close > open) { url = url.slice(0, -1); close--; }
+                    else break;
+                }
+                const href = safeHref(url);
+                if (href && url.length > 8) { flush(); push(mdLink(href, [{ t: 'text', v: shortUrl(href) }], '', true)); i += url.length; } else { buf += ch; i++; }
+            } else if (ch === '*' || ch === '_' || ch === '~') {
+                let k = 1; while (src[i + k] === ch) k++;
+                const pv = i ? src[i - 1] : '', nx = i + k < n ? src[i + k] : '';
+                const ws = c => !c || /\s/.test(c), pu = c => !!c && MD_PUNCT.test(c);
+                const left = !ws(nx) && (!pu(nx) || ws(pv) || pu(pv)), right = !ws(pv) && (!pu(pv) || ws(nx) || pu(nx));
+                let canOpen = ch === '_' ? left && (!right || pu(pv)) : left, canClose = ch === '_' ? right && (!left || pu(nx)) : right;
+                if (pv && nx && MD_WORD.test(pv) && MD_WORD.test(nx)) canOpen = canClose = false;      // snake_case, 2*3*4
+                if (ch === '~' && k !== 2) canOpen = canClose = false;
+                if (!canOpen && !canClose) { buf += src.slice(i, i + k); i += k; continue; }
+                flush();
+                const d = push({ t: 'text', v: src.slice(i, i + k), ch, n: k, open: canOpen, close: canClose, dprev: dTail, dnext: null });
+                dTail.dnext = d; dTail = d; i += k;
+            } else if (ch === '[') {
+                const img = buf.endsWith('!');
+                if (img) buf = buf.slice(0, -1);
+                flush();
+                brackets.push({ node: push({ t: 'text', v: img ? '![' : '[' }), img, d: dTail }); i++;
+            } else if (ch === ']') {
+                const op = brackets.pop(), dest = op && src[i + 1] === '(' ? parseDest(src, i + 1) : null;
+                if (!dest) { buf += ch; i++; continue; }
+                flush(); processEmphasis(op.d);
+                const kids = []; for (let x = op.node.next; x; x = x.next) kids.push(x);
+                tail = op.node.prev; tail.next = null;
+                const href = safeHref(dest.url);
+                let label = stripLinks(kids);
+                if (depthOf(label) + 1 > MD_INLINE_DEPTH) label = [{ t: 'text', v: plain(label) }];
+                if (href) { const a = mdLink(href, label.length ? label : [{ t: 'text', v: shortUrl(href) }], dest.title, !label.length); a.dep = depthOf(label) + 1; push(a); }
+                else label.forEach(x => push(x));         // unsafe target: the label stays as plain text
+                i = dest.end;
+            } else { buf += ch; i++; }
+        }
+        flush(); processEmphasis(dHead);
+        const clean = list => {
+            const out = [];
+            list.forEach(x => {
+                if (x.t === 'text') { if (!x.v) return; const last = out[out.length - 1]; if (last && last.t === 'text') last.v += x.v; else out.push({ t: 'text', v: x.v }); }
+                else if (x.t === 'br') out.push({ t: 'br' });
+                else if (x.t === 'code') out.push({ t: 'code', v: x.v });
+                else if (x.t === 'link') out.push({ t: 'link', href: x.href, title: x.title, host: x.host, bare: x.bare, c: clean(x.c) });
+                else out.push({ t: x.t, c: clean(x.c) });
+            });
+            return out;
+        };
+        const top = []; for (let x = head.next; x; x = x.next) top.push(x);
+        return clean(top);
+    }
+
+    /* block level */
+    const indentOf = l => { let k = 0; while (k < l.length && (l[k] === ' ' || l[k] === '\t')) k += l[k] === '\t' ? 4 : 1; return k; };
+    const stripIndent = (l, k) => { let j = 0, w = 0; while (j < l.length && w < k && (l[j] === ' ' || l[j] === '\t')) { w += l[j] === '\t' ? 4 : 1; j++; } return l.slice(j); };
+    function fenceOpen(l) {
+        const ind = indentOf(l); if (ind > 3) return null;
+        const s = l.slice(stripIndentLen(l)), ch = s[0];
+        if (ch !== '`' && ch !== '~') return null;
+        let k = 1; while (s[k] === ch) k++;
+        if (k < 3) return null;
+        const info = s.slice(k).trim();
+        if (ch === '`' && info.indexOf('`') >= 0) return null;
+        const lang = (info.split(/\s/)[0] || '').replace(/[^\w+#.\-]/g, '').slice(0, 20);
+        return { ch, len: k, ind, lang };
+    }
+    const stripIndentLen = l => { let j = 0; while (j < l.length && (l[j] === ' ' || l[j] === '\t')) j++; return j; };
+    function fenceClose(l, f) {
+        if (indentOf(l) > 3) return false;
+        const s = l.trim(); if (s.length < f.len) return false;
+        for (let k = 0; k < s.length; k++) if (s[k] !== f.ch) return false;
+        return true;
+    }
+    function headingOf(l) {
+        if (indentOf(l) > 3) return null;
+        const s = l.trim(); let k = 0; while (s[k] === '#') k++;
+        if (k < 1 || k > 6 || (s.length > k && s[k] !== ' ' && s[k] !== '\t')) return null;
+        let text = s.slice(k).trim(), e = text.length;
+        while (e > 0 && text[e - 1] === '#') e--;
+        if (e < text.length && (e === 0 || text[e - 1] === ' ' || text[e - 1] === '\t')) text = text.slice(0, e).trim();
+        return text ? { level: k, text } : null;
+    }
+    function isHr(l) {
+        if (indentOf(l) > 3) return false;
+        const s = l.trim(), f = s[0]; if (f !== '-' && f !== '*' && f !== '_') return false;
+        let c = 0; for (let k = 0; k < s.length; k++) { if (s[k] === f) c++; else if (s[k] !== ' ' && s[k] !== '\t') return false; }
+        return c >= 3;
+    }
+    const isQuote = l => indentOf(l) <= 3 && l.trimStart()[0] === '>';
+    function listItem(l) {
+        const ind = indentOf(l), s = l.slice(stripIndentLen(l));
+        let k = 0, ord = false, num = 1;
+        if ('-*+'.indexOf(s[0]) >= 0 && s[0]) k = 1;
+        else { while (k < s.length && k < 10 && s[k] >= '0' && s[k] <= '9') k++; if (!k || k > 9 || (s[k] !== '.' && s[k] !== ')')) return null; ord = true; num = parseInt(s.slice(0, k), 10); k++; }
+        if (s[k] !== ' ' && s[k] !== '\t') return null;
+        let sp = 0; while (s[k + sp] === ' ' || s[k + sp] === '\t') sp++;
+        const rest = s.slice(k + sp);
+        return rest.trim() ? { ind, ord, num, rest, mlen: k + (sp > 4 ? 1 : sp) } : null;
+    }
+    const splitRow = line => {
+        let s = line.trim(); if (s[0] === '|') s = s.slice(1);
+        if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+        const cells = []; let cur = '';
+        for (let k = 0; k < s.length; k++) {
+            const c = s[k];
+            if (c === '\\' && s[k + 1] === '|') { cur += '\\|'; k++; } else if (c === '|') { cells.push(cur.trim()); cur = ''; } else cur += c;
+        }
+        cells.push(cur.trim()); return cells;
+    };
+    /** header line + separator line -> {cols, align} or null (a header without a matching separator is just text) */
+    function tableAt(lines, i) {
+        const h = lines[i], s = lines[i + 1];
+        if (s === undefined || h.indexOf('|') < 0 || s.indexOf('-') < 0 || indentOf(h) > 3) return null;
+        const hc = splitRow(h), sc = splitRow(s);
+        if (hc.length !== sc.length || hc.length > 20 || !sc.every(c => /^:?-+:?$/.test(c))) return null;
+        return { cols: hc.length, head: hc, align: sc.map(c => (c[0] === ':' ? (c[c.length - 1] === ':' ? 'c' : 'l') : (c[c.length - 1] === ':' ? 'r' : ''))) };
+    }
+    const startsBlock = (lines, i) => {
+        const l = lines[i], li = listItem(l);
+        return !!(fenceOpen(l) || headingOf(l) || isHr(l) || isQuote(l) || (li && (!li.ord || li.num === 1)) || (l.indexOf('|') >= 0 && tableAt(lines, i)));
+    };
+
+    function parseList(lines, i, depth) {
+        const first = listItem(lines[i]), n = lines.length, items = [];
+        while (i < n) {
+            const it = listItem(lines[i]);
+            if (!it || it.ord !== first.ord || it.ind > first.ind + 1) break;
+            const content = [it.rest], off = it.ind + it.mlen; i++;
+            while (i < n) {
+                const l = lines[i];
+                if (!l.trim()) {      // a blank line stays in the item only when the next text is indented under it
+                    let j = i + 1; while (j < n && !lines[j].trim()) j++;
+                    if (j < n && indentOf(lines[j]) >= it.ind + 2) { for (; i < j; i++) content.push(''); continue; }
+                    break;
+                }
+                const ind = indentOf(l);
+                if (ind >= it.ind + 2) { content.push(stripIndent(l, Math.min(ind, off))); i++; }
+                else if (content[content.length - 1].trim() && !listItem(l) && !startsBlock(lines, i)) { content.push(l.trim()); i++; }      // lazy continuation
+                else break;
+            }
+            const blocks = parseBlocks(content, depth + 1), c = blocks.length && blocks[0].t === 'p' ? blocks.shift().c : [];
+            items.push({ c, blocks });
+        }
+        return { node: { t: first.ord ? 'ol' : 'ul', start: first.ord ? first.num : 1, items }, next: i };
+    }
+
+    /** lines -> block nodes: {t:'p',c} {t:'h',level,c} {t:'code',lang,text} {t:'ul'|'ol',start,items:[{c,blocks}]} {t:'quote',c:blocks} {t:'hr'} {t:'table',align,head,rows} */
+    function parseBlocks(lines, depth) {
+        if (depth > MD_DEPTH) return [{ t: 'p', c: parseInline(lines.join('\n')) }];
+        const out = [], n = lines.length;
+        let i = 0;
+        while (i < n) {
+            const line = lines[i];
+            if (!line.trim()) { i++; continue; }
+            const fo = fenceOpen(line);
+            if (fo) {
+                const body = []; i++;
+                while (i < n && !fenceClose(lines[i], fo)) { body.push(stripIndent(lines[i], fo.ind)); i++; }
+                if (i < n) i++; else while (body.length && !body[body.length - 1].trim()) body.pop();      // an unclosed fence runs to the end
+                out.push({ t: 'code', lang: fo.lang, text: body.join('\n') }); continue;
+            }
+            const h = headingOf(line);
+            if (h) { out.push({ t: 'h', level: h.level, c: parseInline(h.text) }); i++; continue; }
+            if (isHr(line)) { out.push({ t: 'hr' }); i++; continue; }
+            if (isQuote(line)) {
+                const inner = [];
+                while (i < n && isQuote(lines[i])) { const s = lines[i].trimStart().slice(1); inner.push(s[0] === ' ' ? s.slice(1) : s); i++; }
+                out.push({ t: 'quote', c: parseBlocks(inner, depth + 1) }); continue;
+            }
+            if (listItem(line)) { const r = parseList(lines, i, depth); out.push(r.node); i = r.next; continue; }
+            const tb = line.indexOf('|') >= 0 ? tableAt(lines, i) : null;
+            if (tb) {
+                const rows = []; i += 2;
+                while (i < n && lines[i].trim() && lines[i].indexOf('|') >= 0 && rows.length < 200) {
+                    const cells = splitRow(lines[i]); while (cells.length < tb.cols) cells.push('');
+                    rows.push(cells.slice(0, tb.cols).map(parseInline)); i++;
+                }
+                out.push({ t: 'table', align: tb.align, head: tb.head.map(parseInline), rows }); continue;
+            }
+            const para = [line.trim()]; i++;
+            while (i < n && lines[i].trim() && !startsBlock(lines, i)) { para.push(lines[i].trim()); i++; }
+            out.push({ t: 'p', c: parseInline(para.join('\n')) });
+        }
+        return out;
+    }
+    /** model markdown -> block AST. Never throws (falls back to one plain paragraph); input is capped at 20k chars. */
+    function parseMarkdown(text) {
+        let raw = '';
+        try { raw = String(text == null ? '' : text).replace(/\r\n?/g, '\n').slice(0, MD_MAX); return parseBlocks(raw.split('\n'), 0); }
+        catch (e) { warn('markdown', e); return raw.trim() ? [{ t: 'p', c: [{ t: 'text', v: raw }] }] : []; }
+    }
+
+    /* DOM builder: createElement / createTextNode / setAttribute only. opts: { onInteract(), copy(text) } */
+    function mdEl(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+    function mdLinkEl(nd, opts) {
+        const a = mdEl('a', 'ls-link');
+        a.setAttribute('href', nd.href); a.setAttribute('target', '_blank'); a.setAttribute('rel', 'noopener noreferrer nofollow'); a.setAttribute('title', nd.href);
+        mdInline(a, nd.c, opts);
+        a.appendChild(mdEl('span', 'ls-host', (nd.bare || !nd.host ? '' : nd.host + ' ') + '↗'));
+        a.addEventListener('click', ev => { try { ev.stopPropagation(); if (opts && opts.onInteract) opts.onInteract(); } catch (e) { warn('md-link', e); } });
+        return a;
+    }
+    function mdInline(parent, nodes, opts) {
+        nodes.forEach(nd => {
+            if (nd.t === 'text') parent.appendChild(document.createTextNode(nd.v));
+            else if (nd.t === 'br') parent.appendChild(mdEl('br'));
+            else if (nd.t === 'code') parent.appendChild(mdEl('code', 'ls-md-ic', nd.v));
+            else if (nd.t === 'link') parent.appendChild(mdLinkEl(nd, opts));
+            else { const e = mdEl(nd.t === 'b' ? 'strong' : nd.t === 'i' ? 'em' : 'del'); mdInline(e, nd.c, opts); parent.appendChild(e); }
+        });
+    }
+    function mdCodeEl(b, opts) {
+        const box = mdEl('div', 'ls-md-code'), bar = mdEl('div', 'ls-md-code-bar'), cp = mdEl('button', 'ls-md-copy', 'Copy'), pre = mdEl('pre'), code = mdEl('code', '', b.text);
+        cp.type = 'button'; cp.setAttribute('aria-label', 'Copy code');
+        cp.addEventListener('click', ev => {
+            try {
+                ev.stopPropagation(); if (opts && opts.onInteract) opts.onInteract();
+                if (opts && opts.copy) opts.copy(b.text); else navigator.clipboard.writeText(b.text);
+                cp.textContent = 'Copied'; setTimeout(() => { cp.textContent = 'Copy'; }, 1500);
+            } catch (e) { warn('md-copy', e); }
+        });
+        pre.tabIndex = 0; pre.appendChild(code);
+        bar.appendChild(mdEl('span', 'ls-md-lang', b.lang || 'code')); bar.appendChild(cp);
+        box.appendChild(bar); box.appendChild(pre);
+        return box;
+    }
+    function mdBlocks(parent, blocks, opts) {
+        blocks.forEach(b => {
+            if (b.t === 'p') { const e = mdEl('p'); mdInline(e, b.c, opts); parent.appendChild(e); }
+            else if (b.t === 'h') { const e = mdEl('div', 'ls-md-h ls-md-h' + b.level); e.setAttribute('role', 'heading'); e.setAttribute('aria-level', String(Math.min(6, b.level + 2))); mdInline(e, b.c, opts); parent.appendChild(e); }
+            else if (b.t === 'code') parent.appendChild(mdCodeEl(b, opts));
+            else if (b.t === 'hr') parent.appendChild(mdEl('hr'));
+            else if (b.t === 'quote') { const e = mdEl('blockquote'); mdBlocks(e, b.c, opts); parent.appendChild(e); }
+            else if (b.t === 'ul' || b.t === 'ol') {
+                const e = mdEl(b.t); if (b.t === 'ol' && b.start !== 1) e.setAttribute('start', String(b.start));
+                b.items.forEach(it => { const li = mdEl('li'); mdInline(li, it.c, opts); mdBlocks(li, it.blocks, opts); e.appendChild(li); });
+                parent.appendChild(e);
+            } else if (b.t === 'table') {
+                const wrap = mdEl('div', 'ls-md-table'), tb = mdEl('table'), hd = mdEl('thead'), bd = mdEl('tbody');
+                const row = (cells, tag, host) => { const tr = mdEl('tr'); cells.forEach((c, k) => { const td = mdEl(tag, b.align[k] ? 'ls-al-' + b.align[k] : ''); mdInline(td, c, opts); tr.appendChild(td); }); host.appendChild(tr); };
+                row(b.head, 'th', hd); b.rows.forEach(r => row(r, 'td', bd));
+                wrap.tabIndex = 0; tb.appendChild(hd); tb.appendChild(bd); wrap.appendChild(tb); parent.appendChild(wrap);
+            }
+        });
+    }
+    /** replace the children of `container` with the rendered markdown of `text`; never throws (plain text on any failure) */
+    function renderMarkdownInto(container, text, opts) {
+        const raw = String(text == null ? '' : text);
+        try {
+            const frag = document.createDocumentFragment();
+            mdBlocks(frag, parseMarkdown(raw), opts);
+            container.textContent = ''; container.classList.add('ls-md'); container.appendChild(frag);
+        } catch (e) { warn('markdown', e); container.textContent = raw; }
+    }
+    /** inline-only variant (bold, italic, code, links) for one-line titles */
+    function renderInlineInto(container, text, opts) {
+        const raw = String(text == null ? '' : text);
+        try {
+            const frag = document.createDocumentFragment();
+            mdInline(frag, parseInline(raw.replace(/\s*\n\s*/g, ' ')), opts);
+            container.textContent = ''; container.classList.add('ls-md'); container.appendChild(frag);
+        } catch (e) { warn('markdown', e); container.textContent = raw; }
+    }
+
     const pure = { normalizeKey, isQuestionLike, shouldAnalyze, mergeAnalysis, sessionToMarkdown, errorToBanner, newSession, encodeWav, rms, listMics, resolveMic, micConstraints,
-                   attentionSettings, attentionDue, attentionLabel, isLowContent, updateTopicState, callBudget, isStalled, ATTENTION_DEFAULTS, ANALYZE_GAP_MS, ANALYZE_MIN_CHARS };
+                   attentionSettings, attentionDue, attentionLabel, isLowContent, updateTopicState, callBudget, isStalled, ATTENTION_DEFAULTS, ANALYZE_GAP_MS, ANALYZE_MIN_CHARS,
+                   toSpeakable, splitForSpeech, capSpeech, enqueueSpeech, isEcho, pickVoice, voiceSettings, isEmptySession,
+                   parseMarkdown, parseInline, renderMarkdownInto, renderInlineInto, safeHref, shortUrl };
 
     /* ================================================================== page (skipped when there is no DOM, e.g. in node tests) */
     if (typeof document === 'undefined' || !document.getElementById('toggle-btn')) return pure;
@@ -321,7 +889,7 @@
     const icons = () => { try { if (root.lucide) root.lucide.createIcons(); } catch (_) { /* icons are decoration */ } };
 
     /* ---- persistence: localStorage (crag.* JSON, like the main page) with the crag_listen_prefs cookie as a fallback */
-    const PREF_KEYS = ['runner', 'listen.repo', 'listen.web', 'listen.theme', 'listen.tts', 'listen.sound', 'listen.mic', 'listen.attention'];
+    const PREF_KEYS = ['runner', 'listen.repo', 'listen.web', 'listen.theme', 'listen.tts', 'listen.sound', 'listen.mic', 'listen.attention', 'listen.voice'];
     const cookiePrefs = () => { try { const m = document.cookie.match(/(?:^|; )crag_listen_prefs=([^;]*)/); return m ? JSON.parse(decodeURIComponent(m[1])) || {} : {}; } catch (_) { return {}; } };
     const LS = {
         get(k, d) {
@@ -350,21 +918,25 @@
     const SR = root.SpeechRecognition || root.webkitSpeechRecognition || null;
 
     /* ---- session storage */
-    function loadSessions() { const v = LS.get('listen.sessions', []); return Array.isArray(v) ? v.map(ensureSession) : []; }
+    function loadSessions() { const v = LS.get('listen.sessions', []); return Array.isArray(v) ? v.filter(s => s && typeof s === 'object').map(ensureSession).filter(s => !isEmptySession(s)) : []; }
+    function storeSession(all) {
+        all = all.filter(s => s.id !== L.session.id);
+        if (!isEmptySession(L.session)) all.unshift(L.session);
+        all.length = Math.min(all.length, SESSION_CAP);
+        LS.set('listen.sessions', all);
+    }
     let saveTimer = null;
     function saveSoon() {
         if (saveTimer) return;
         saveTimer = setTimeout(() => {
             saveTimer = null;
             try {
-                const all = loadSessions().filter(s => s.id !== L.session.id);
-                all.unshift(L.session);
-                all.length = Math.min(all.length, SESSION_CAP);
-                LS.set('listen.sessions', all);
+                storeSession(loadSessions());
             } catch (e) { warn('save', e); }
         }, 400);
     }
     function startSession() {
+        stopReading();
         const id = 's' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
         L.session = newSession(id, Date.now());
         L.session.repo = L.repo; L.session.repoLabel = repoLabel(); L.session.runner = runnerLabel();
@@ -376,6 +948,8 @@
     /* ---- small DOM helpers (textContent only) */
     function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
     function icon(name) { const i = document.createElement('i'); i.setAttribute('data-lucide', name); i.className = 'w-3.5 h-3.5'; return i; }
+    const MD = { onInteract: () => touch(true), copy: t => copyText(t) };      // links and code Copy buttons count as presence
+    function mdBox(cls, text) { const b = el('div', cls); renderMarkdownInto(b, text, MD); return b; }
     function btn(label, onClick, cls) { const b = el('button', cls || 'ls-btn', label); b.type = 'button'; b.addEventListener('click', safe('click', onClick)); return b; }
 
     const repoLabel = () => (L.repo === GENERAL ? 'General (web)' : ((L.repos.find(r => String(r.repo_id) === String(L.repo)) || {}).title || L.repo || ''));
@@ -388,7 +962,7 @@
             + ' · input: ' + (L.mic.id ? L.mic.label + (effMode() === 'browser' ? ' (meter only)' : '') : 'system default');
         updateMicNote();
         const cp = L.session && L.session.checkpoints.find(c => c.kind !== 'event');
-        $('st-checkpoint').textContent = cp ? fmtTime(cp.ts) : 'none yet';
+        $('st-checkpoint').textContent = (cp ? fmtTime(cp.ts) : 'none yet') + (L.lastAnalyzeAt && (!cp || L.lastAnalyzeAt - cp.ts > 1000) ? ' · checked ' + fmtTime(L.lastAnalyzeAt) : '');
         $('repo-select').classList.toggle('ls-need', !L.repo);
         updateAttnStrip();
     }
@@ -423,7 +997,7 @@
     function toast(kind, text, ms) {
         if (kind === 'q' || kind === 'r' || kind === 'x') cue(kind);
         const host = $(kind === 'x' ? 'toasts-alert' : 'toasts');
-        const t = el('div', 'ls-toast ls-' + kind, text);
+        const t = el('div', 'ls-toast ls-' + kind); renderInlineInto(t, text, MD);
         host.appendChild(t);
         while (host.children.length > 4) host.removeChild(host.firstChild);
         setTimeout(() => { try { t.remove(); } catch (_) { /* gone */ } }, ms || 6000);
@@ -480,25 +1054,29 @@
         if (kind === 'responses') return it.topic + '\n' + it.answer;
         return it.text;
     }
+    const cardLabel = (kind, it) => (kind === 'alerts' && it.kind === 'issue' ? 'ISSUE' : (kind === 'checkpoints' && it.kind === 'event' ? 'EVENT' : PANEL[kind].label));
     function renderPanel(kind, newIds) {
         const list = $('list-' + kind), items = (L.session && L.session[kind]) || [], P = PANEL[kind], fresh = new Set(newIds || []);
         $('cnt-' + kind).textContent = String(items.length);
         list.textContent = '';
         if (!items.length) { list.appendChild(el('p', 'ls-empty', 'Nothing yet.')); return; }
         items.forEach(it => {
-            const label = kind === 'alerts' && it.kind === 'issue' ? 'ISSUE' : (kind === 'checkpoints' && it.kind === 'event' ? 'EVENT' : P.label);
+            const label = cardLabel(kind, it);
             const card = el('div', 'ls-card ls-' + P.cls + (fresh.has(it.id) ? ' ls-pop' : '') + (it.done ? ' ls-done' : ''));
             const head = el('div', 'ls-card-head');
             head.appendChild(icon(P.ico)); head.appendChild(el('span', '', label)); head.appendChild(el('span', 'ls-card-time', fmtTime(it.ts)));
             card.appendChild(head);
-            if (kind === 'responses') { card.appendChild(el('div', 'ls-card-body', it.topic)); card.lastChild.style.fontWeight = '700'; card.appendChild(el('div', 'ls-card-body', it.answer)); }
-            else card.appendChild(el('div', 'ls-card-body', it.text));
-            if (kind === 'questions' && it.why) card.appendChild(el('div', 'ls-card-why', 'Why: ' + it.why));
+            if (kind === 'responses') { const tp = el('div', 'ls-card-body'); tp.style.fontWeight = '700'; renderInlineInto(tp, it.topic, MD); card.appendChild(tp); card.appendChild(mdBox('ls-card-body', it.answer)); }
+            else card.appendChild(mdBox('ls-card-body', it.text));
+            if (kind === 'questions' && it.why) card.appendChild(mdBox('ls-card-why', 'Why: ' + it.why));
             if (kind === 'actions' && it.owner) card.appendChild(el('div', 'ls-card-why', 'Owner: ' + it.owner));
             const row = el('div', 'ls-card-btns');
             row.appendChild(btn('Copy', () => copyText(cardText(kind, it))));
             if (kind === 'actions') row.appendChild(btn(it.done ? 'Mark not done' : 'Mark done', () => { it.done = !it.done; renderPanel('actions'); saveSoon(); }));
-            if (root.speechSynthesis) row.appendChild(btn('Read aloud', () => speak(cardText(kind, it))));
+            if (root.speechSynthesis) {
+                const key = kind + ':' + it.id, on = !!S.cur && S.cur.key === key, rb = btn(on ? 'Stop reading' : 'Read aloud', () => readCard(kind, it));
+                rb.dataset.speakKey = key; row.appendChild(rb); if (on) card.classList.add('ls-speaking');
+            }
             card.appendChild(row);
             list.appendChild(card);
         });
@@ -525,7 +1103,7 @@
             const h = el('div', 'ls-card-head'); h.appendChild(icon('flag')); h.appendChild(el('span', '', r.ok ? 'ROUND' : 'ROUND (unparsed)')); h.appendChild(el('span', 'ls-card-time', fmtTime(r.ts)));
             c.appendChild(h);
             c.appendChild(el('div', 'ls-card-why', r.counts.questions + ' questions, ' + r.counts.responses + ' responses, ' + r.counts.actions + ' actions, ' + r.counts.alerts + ' alerts'));
-            if (r.summary) c.appendChild(el('div', 'ls-card-body', r.summary));
+            if (r.summary) c.appendChild(mdBox('ls-card-body', r.summary));
             rounds.appendChild(c);
         });
         if (!rounds.children.length) rounds.appendChild(el('p', 'ls-empty', 'No analysis rounds yet.'));
@@ -533,7 +1111,7 @@
             const c = el('div', 'ls-card ls-c');
             const h = el('div', 'ls-card-head'); h.appendChild(icon('history')); h.appendChild(el('span', '', new Date(s.startedAt).toLocaleString())); c.appendChild(h);
             c.appendChild(el('div', 'ls-card-body', (s.repoLabel || s.repo || 'no repo') + ' | ' + s.questions.length + ' questions, ' + s.responses.length + ' responses, ' + s.actions.length + ' actions'));
-            if (s.summary) c.appendChild(el('div', 'ls-card-why', s.summary.slice(0, 200)));
+            if (s.summary) c.appendChild(mdBox('ls-card-why', s.summary.slice(0, 200)));
             const row = el('div', 'ls-card-btns');
             row.appendChild(btn('Open', () => { if (L.listening) return toast('a', 'Stop listening before opening an older session.'); L.session = s; renderAll(); toast('c', 'Opened session from ' + new Date(s.startedAt).toLocaleString()); }));
             row.appendChild(btn('Export .md', () => download(s)));
@@ -551,7 +1129,89 @@
         const done = () => toast('c', 'Copied', 1500);
         try { navigator.clipboard.writeText(t).then(done, () => toast('a', 'Copy failed: clipboard is blocked.')); } catch (_) { toast('a', 'Copy failed: clipboard is blocked.'); }
     }
-    function speak(t) { try { root.speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(String(t).slice(0, 600)); root.speechSynthesis.speak(u); } catch (e) { warn('tts', e); } }
+    /* ---- read aloud: a queue of items spoken as short sentence chunks (alerts first) with a sticky "Now reading" bar (Stop / Pause / Skip; Esc stops).
+       Short utterances avoid Chrome cutting long ones off after ~15 s and let Stop act at once; S.token turns the callbacks of cancelled utterances into no-ops. */
+    const synth = root.speechSynthesis || null;
+    const S = { queue: [], cur: null, idx: 0, paused: false, token: 0, tailUntil: 0, last: '', voice: voiceSettings(LS.get('listen.voice', null)) };
+    const isReading = () => !!S.cur;
+    const speakingNow = () => !!S.cur || Date.now() < S.tailUntil;       // + 800 ms: the end of our own voice must not be transcribed as the user
+    const selfEcho = t => speakingNow() && isEcho(t, S.last);
+    function speechItem(kind, it) {
+        const P = PANEL[kind] || PANEL.checkpoints, plain = String((kind === 'responses' ? it.topic : it.text) || '');
+        return { key: kind + ':' + it.id, kind, cls: P.cls, ico: P.ico, label: cardLabel(kind, it), title: plain.length > 70 ? plain.slice(0, 69) + '…' : plain,
+                 text: capSpeech(toSpeakable(kind === 'responses' ? it.answer : it.text, { kind, topic: it.topic, owner: it.owner })) };
+    }
+    function showReading() {
+        const bar = $('reading-bar'), c = S.cur;
+        bar.className = 'ls-reading' + (c ? ' ls-' + c.cls : ' hidden');
+        document.body.classList.toggle('ls-is-reading', !!c);
+        if (c) {
+            const ik = $('rd-icon'); if (ik.dataset.ico !== c.ico) { ik.dataset.ico = c.ico; ik.textContent = ''; ik.appendChild(icon(c.ico)); icons(); }
+            $('rd-label').textContent = c.label; $('rd-title').textContent = c.title;
+            $('rd-progress').textContent = 'chunk ' + Math.min(S.idx + 1, c.chunks.length) + '/' + c.chunks.length + (S.paused ? ' (paused)' : '');
+            $('rd-queue').textContent = S.queue.length ? '+' + S.queue.length + ' queued' : '';
+            $('rd-pause-label').textContent = S.paused ? 'Resume' : 'Pause';
+        }
+        document.querySelectorAll('button[data-speak-key]').forEach(b => {
+            const on = !!c && c.key === b.dataset.speakKey, card = b.closest('.ls-card');
+            b.textContent = on ? 'Stop reading' : 'Read aloud'; if (card) card.classList.toggle('ls-speaking', on);
+        });
+    }
+    function haltSpeech() { S.token++; S.cur = null; S.paused = false; try { synth.cancel(); synth.resume(); } catch (e) { warn('tts', e); } }     // resume: Chrome stays paused after cancel
+    function nextSpeech() {
+        const it = S.queue.shift();
+        if (!it) { S.cur = null; S.paused = false; S.tailUntil = Date.now() + 800; showReading(); return; }
+        it.chunks = splitForSpeech(it.text); S.cur = it; S.idx = 0; S.paused = false; S.last = it.text;
+        speakChunk();
+    }
+    function speakChunk() {
+        const c = S.cur; if (!c) return;
+        if (S.idx >= c.chunks.length) { nextSpeech(); return; }
+        const tok = ++S.token, u = new SpeechSynthesisUtterance(c.chunks[S.idx]), v = pickVoice(synth.getVoices(), S.voice.name);
+        if (v) { u.voice = v; u.lang = v.lang; }
+        u.rate = S.voice.rate;
+        const done = () => { if (tok !== S.token) return; S.idx++; S.tailUntil = Date.now() + 800; speakChunk(); };
+        u.onend = safe('tts-end', done);
+        u.onerror = safe('tts-error', e => { if (tok !== S.token || (e && (e.error === 'canceled' || e.error === 'interrupted'))) return; warn('tts', e && e.error); done(); });
+        showReading();
+        try { synth.speak(u); } catch (e) { warn('tts', e); stopReading(); }
+    }
+    function enqueueRead(item) {
+        if (!item.text || (S.cur && S.cur.text === item.text)) return;
+        enqueueSpeech(S.queue, item);
+        if (S.cur) showReading(); else nextSpeech();
+    }
+    function readNow(item) { if (!item.text) return; haltSpeech(); S.queue.unshift(item); nextSpeech(); }     // a manual read interrupts; the queue continues after it
+    function readCard(kind, it) { if (S.cur && S.cur.key === kind + ':' + it.id) stopReading(); else readNow(speechItem(kind, it)); }
+    function stopReading() { if (!S.cur && !S.queue.length) return; S.queue.length = 0; haltSpeech(); S.tailUntil = Date.now() + 800; showReading(); }
+    function skipReading() { if (!S.cur) return; haltSpeech(); nextSpeech(); }
+    /** Pause keeps the place via speechSynthesis.pause(); Android Chrome does not pause reliably, so there it stops and Resume restarts the current chunk */
+    function pauseReading() {
+        if (!S.cur) return;
+        const android = /android/i.test((navigator && navigator.userAgent) || '');
+        if (!S.paused) { S.paused = true; if (android) { S.token++; synth.cancel(); } else synth.pause(); }
+        else { S.paused = false; if (android) speakChunk(); else synth.resume(); }
+        showReading();
+    }
+    function autoSpeak(kind, it) { try { if ($('tts-toggle').checked && synth) enqueueRead(speechItem(kind, it)); } catch (e) { warn('tts', e); } }
+    function initReading() {
+        [['rd-stop', stopReading], ['rd-pause', pauseReading], ['rd-skip', skipReading]].forEach(([id, fn]) => $(id).addEventListener('click', safe(id, () => { touch(true); fn(); })));
+        if (!synth) { $('voice-settings').classList.add('hidden'); return; }
+        const sel = $('voice-select'), rate = $('voice-rate'), save = () => LS.set('listen.voice', { name: S.voice.name, rate: S.voice.rate });
+        const fill = () => {
+            const voices = synth.getVoices() || [], add = (v, t) => sel.appendChild(Object.assign(el('option', '', t), { value: v }));
+            sel.textContent = ''; add('', 'Automatic (English: India, UK, US)');
+            voices.forEach(v => add(v.name, v.name + ' (' + v.lang + ')' + (v.localService ? '' : ', online')));
+            if (S.voice.name && !voices.some(v => v.name === S.voice.name)) add(S.voice.name, S.voice.name + ' (not available now)');
+            sel.value = S.voice.name;
+        };
+        fill(); if (synth.addEventListener) synth.addEventListener('voiceschanged', safe('voices', fill)); else synth.onvoiceschanged = safe('voices', fill);     // voices load asynchronously
+        rate.value = String(S.voice.rate); $('voice-rate-text').textContent = S.voice.rate.toFixed(1) + 'x';
+        sel.addEventListener('change', safe('voice', () => { touch(true); S.voice.name = sel.value; save(); }));
+        rate.addEventListener('input', safe('voice-rate', () => { touch(true); S.voice = voiceSettings({ name: S.voice.name, rate: rate.value }); $('voice-rate-text').textContent = S.voice.rate.toFixed(1) + 'x'; }));
+        rate.addEventListener('change', safe('voice-rate-save', save));
+        $('voice-test').addEventListener('click', safe('voice-test', () => { touch(true); readNow({ key: 'test', kind: 'test', cls: 'c', ico: 'volume-2', label: 'VOICE TEST', title: 'Sample sentence', text: 'This is how new questions and alerts will sound.' }); }));
+    }
 
     /* ---- live state UI */
     let timerId = null;
@@ -746,11 +1406,12 @@
         const sr = L.ctx.sampleRate, pauseMs = Math.max(600, Number(L.cfg.pause_ms) || 2500), maxMs = 15000, MIN_SAMPLES = sr * 0.4;
         const proc = L.ctx.createScriptProcessor(4096, 1, 1);
         L.proc = proc;
-        let floor = 0, calN = 0, calSum = 0, loud = 0, seg = null, segStart = 0, lastVoice = 0, preroll = [];
+        let floor = 0, calN = 0, calSum = 0, loud = 0, seg = null, segStart = 0, lastVoice = 0, preroll = [], segSelf = false;
         const t0 = Date.now();
         const flush = () => {
             if (!seg) return;
-            const chunks = seg; seg = null;
+            const chunks = seg, self = segSelf; seg = null; segSelf = false;
+            if (self) return;                  // captured while our own voice was reading aloud
             let n = 0; chunks.forEach(c => { n += c.length; });
             if (n < MIN_SAMPLES) return;
             const pcm = new Float32Array(n); let k = 0; chunks.forEach(c => { pcm.set(c, k); k += c.length; });
@@ -768,7 +1429,7 @@
                 if (r > thr) { loud++; lastVoice = now; if (!seg && loud >= 2) { seg = preroll.slice(); segStart = now; } }
                 else { loud = 0; if (r > thr * 0.7 && seg) lastVoice = now; else if (!seg) floor = floor * 0.95 + r * 0.05; }
                 if (seg) {
-                    seg.push(copy);
+                    seg.push(copy); if (speakingNow()) segSelf = true;
                     if (now - lastVoice >= pauseMs || now - segStart >= maxMs) flush();
                 } else { preroll.push(copy); if (preroll.length > 3) preroll.shift(); }
             } catch (err) { warn('vad', err); }
@@ -802,8 +1463,8 @@
             L.att.lastAlive = Date.now();
             let interim = '';
             for (let i = e.resultIndex; i < e.results.length; i++) {
-                const r = e.results[i], t = (r[0] && r[0].transcript || '').trim();
-                if (r.isFinal) { if (t) addFinal(t); } else interim += t + ' ';
+                const r = e.results[i], t = (r[0] && r[0].transcript || '').trim(), self = !!t && selfEcho(t);      // our own read-aloud voice is not the meeting
+                if (r.isFinal) { if (t && !self) addFinal(t); } else if (!self) interim += t + ' ';
             }
             L.interim = interim.trim(); renderTranscript();
         });
@@ -853,6 +1514,7 @@
     }
     async function stop(interrupted) {
         if (!L.listening && !L.recog && !L.stream) return;
+        if (!interrupted) stopReading();
         const wasServer = L.mode === 'server';
         if (wasServer && !interrupted && L.flushSegment) { try { L.flushSegment(); } catch (_) { /* nothing buffered */ } }
         L.listening = false; if (!interrupted) L.att.listenMs = 0;
@@ -925,8 +1587,8 @@
         const added = mergeAnalysis(L.session, ts.muted ? Object.assign({}, analysis, { questions: [], responses: [], actions: [] }) : analysis, Date.now());
         if (added.checkpoint) renderPanel('checkpoints', [added.checkpoint.id]); else renderPanel('checkpoints');
         ['questions', 'responses', 'actions', 'alerts'].forEach(k => renderPanel(k, added[k].map(x => x.id)));
-        added.questions.forEach(q => { toast('q', 'Question to ask: ' + q.text); autoSpeak('Question. ' + q.text); });
-        added.alerts.forEach(a => { toast('x', 'Alert: ' + a.text, 10000); autoSpeak('Alert. ' + a.text); });
+        added.questions.forEach(q => { toast('q', 'Question to ask: ' + q.text); autoSpeak('questions', q); });
+        added.alerts.forEach(a => { toast('x', 'Alert: ' + a.text, 10000); autoSpeak('alerts', a); });
         if (added.responses.length) toast('r', 'Response ready: ' + added.responses[0].topic);
         if (added.actions.length && !added.questions.length && !added.alerts.length && !added.responses.length) cue('a');
         $('p-questions').open = $('p-questions').open || added.questions.length > 0;
@@ -934,7 +1596,6 @@
         else if (ts.changed === 'exited') toast('c', 'Back on topic');
         setOffTopicUI(); updateStrip(); renderHistory();
     }
-    function autoSpeak(t) { if ($('tts-toggle').checked && root.speechSynthesis) speak(t); }
 
     /* ---- attention guard: presence, "Are you still there?", PAUSED, hourly budget (the rules are the pure helpers above) */
     const fmtHM = ts => { const d = new Date(ts); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
@@ -1015,6 +1676,7 @@
     function pauseListening(why) {
         const a = L.att; closeAttention();
         if (!L.listening) return;
+        stopReading();
         const now = Date.now();
         a.paused = true; a.pause = { from: now, why, entry: logEvent('Paused ' + fmtHM(now) + '– … (' + why + ')') };
         $('hero-paused-text').textContent = why === 'no response' ? 'PAUSED — no response' : 'PAUSED';
@@ -1128,7 +1790,7 @@
             if (!sessions.length) saveSoon();
             $('toggle-btn').addEventListener('click', safe('toggle', toggle));
             $('theme-btn').addEventListener('click', safe('theme', () => setTheme(document.documentElement.classList.contains('dark') ? 'light' : 'dark')));
-            $('tts-toggle').addEventListener('change', safe('tts', () => { LS.set('listen.tts', $('tts-toggle').checked); if (!$('tts-toggle').checked && root.speechSynthesis) root.speechSynthesis.cancel(); }));
+            $('tts-toggle').addEventListener('change', safe('tts', () => { LS.set('listen.tts', $('tts-toggle').checked); if (!$('tts-toggle').checked) stopReading(); }));
             $('repo-select').addEventListener('change', safe('repo', () => { L.repo = $('repo-select').value; L.retryAt = 0; LS.set('listen.repo', L.repo); L.session.repo = L.repo; L.session.repoLabel = repoLabel(); if (L.repo) { clearBanner('no-repo'); clearBanner('repo-missing'); } updateStrip(); saveSoon(); }));
             $('runner-select').addEventListener('change', safe('runner', () => { L.retryAt = 0; setRunner($('runner-select').value); L.session.runner = runnerLabel(); ['runner', 'runner-unconfigured'].forEach(clearBanner); }));
             $('web-chips').addEventListener('click', safe('web', e => { const b = e.target.closest('button[data-web]'); if (b) setWeb(b.dataset.web); }));
@@ -1150,6 +1812,7 @@
             }));
             document.addEventListener('keydown', safe('keydown', e => {
                 if (L.att.overlay) { attentionKey(e); return; }
+                if (isReading() && !e.defaultPrevented && (e.key === 'Escape' || ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.code === 'KeyS' || (e.key || '').toLowerCase() === 's')))) { e.preventDefault(); touch(true); stopReading(); return; }
                 const tag = (e.target && e.target.tagName || '').toLowerCase();
                 if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.code === 'KeyL' || (e.key || '').toLowerCase() === 'l')) { e.preventDefault(); toggle(); return; }
                 if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey && ['input', 'textarea', 'select', 'button', 'summary', 'a'].indexOf(tag) === -1 && !(e.target && e.target.isContentEditable)) { e.preventDefault(); toggle(); }
@@ -1173,7 +1836,9 @@
                 if (document.hidden && L.listening && L.mode === 'browser') { clearTimeout(L.hiddenTimer); L.hiddenTimer = setTimeout(() => { if (document.hidden && L.listening) banner('tab-hidden'); }, 60000); }
                 else { clearTimeout(L.hiddenTimer); clearBanner('tab-hidden'); if (L.listening && L.mode === 'browser' && !L.recog) startRecognition(); }
             }));
-            root.addEventListener('beforeunload', () => { try { if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; const all = loadSessions().filter(s => s.id !== L.session.id); all.unshift(L.session); all.length = Math.min(all.length, SESSION_CAP); LS.set('listen.sessions', all); } } catch (_) { /* best effort */ } });
+            root.addEventListener('beforeunload', () => { try { if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; storeSession(loadSessions()); } } catch (_) { /* best effort */ } });
+            safe('reading-init', initReading)();
+            root.addEventListener('pagehide', safe('pagehide', stopReading));       // not on a mere visibility change: the voice keeps reading in the background
             safe('attention-init', initAttention)();
             setInterval(safe('tick', maybeAnalyze), 2000);
             setListeningUI(false);

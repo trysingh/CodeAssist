@@ -103,6 +103,36 @@ body a { color: var(--q-t); }
 @keyframes ls-flash { 0% { background: color-mix(in srgb, var(--k) 45%, transparent); } 100% { background: var(--ls-soft); } }
 @keyframes ls-pop { from { transform: scale(.96); opacity: 0; } to { transform: none; opacity: 1; } }
 
+/* ---- rendered markdown (.ls-md): compact inside cards; everything stays within the card width (360 px phones) */
+.ls-md { white-space: normal; max-width: 100%; min-width: 0; overflow-wrap: anywhere; }
+.ls-md > :first-child { margin-top: 0; } .ls-md > :last-child { margin-bottom: 0; }
+.ls-md p { margin: .35em 0; }
+.ls-md-h { margin: .6em 0 .2em; font-weight: 800; font-size: 1em; line-height: 1.3; }
+.ls-md-h1, .ls-md-h2 { font-size: 1.05em; }
+.ls-md-h5, .ls-md-h6 { color: var(--ls-muted); }
+.ls-md ul, .ls-md ol { margin: .3em 0; padding-left: 1.4em; }
+.ls-md ul { list-style: disc; } .ls-md ul ul { list-style: circle; } .ls-md ol { list-style: decimal; }
+.ls-md li { margin: .15em 0; padding-left: .1em; } .ls-md li > ul, .ls-md li > ol { margin: .1em 0; }
+.ls-md blockquote { margin: .4em 0; padding: .05em .7em; border-left: 3px solid var(--ls-line); color: var(--ls-muted); }
+.ls-md hr { margin: .6em 0; border: 0; border-top: 1px solid var(--ls-line); }
+.ls-md a.ls-link { color: var(--q-t); text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 2px; }
+.ls-md a.ls-link:hover { text-decoration-color: currentColor; text-decoration-thickness: 2px; }
+.ls-md a.ls-link:focus-visible { outline: 3px solid #E69F00; outline-offset: 2px; border-radius: 2px; }
+.ls-md .ls-host { margin-left: .3em; font-size: .75em; color: var(--ls-muted); white-space: nowrap; }
+.ls-md-ic, .ls-md-code code { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: .85em; }
+.ls-md-ic { padding: .08em .3em; border-radius: .3rem; background: color-mix(in srgb, var(--ls-fg) 10%, transparent); }
+.ls-md-code { margin: .45em 0; max-width: 100%; border: 1px solid var(--ls-line); border-radius: .4rem; background: var(--ls-bg); overflow: hidden; }
+.ls-md-code-bar { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .1rem .3rem .1rem .6rem; border-bottom: 1px solid var(--ls-line); font-size: .7rem; color: var(--ls-muted); }
+.ls-md-code pre { margin: 0; padding: .5em .7em; overflow-x: auto; white-space: pre; }
+.ls-md-code code { background: none; padding: 0; }
+.ls-md-copy { font-size: .7rem; padding: .1rem .5rem; border: 1px solid var(--ls-line); border-radius: .4rem; background: var(--ls-soft); color: var(--ls-fg); }
+.ls-md-table { margin: .45em 0; max-width: 100%; overflow-x: auto; }
+.ls-md-table table { border-collapse: collapse; font-size: .9em; }
+.ls-md-table th, .ls-md-table td { padding: .25em .55em; border: 1px solid var(--ls-line); text-align: left; vertical-align: top; overflow-wrap: normal; }
+.ls-md-table th { background: color-mix(in srgb, var(--ls-fg) 8%, transparent); font-weight: 700; }
+.ls-md-table .ls-al-c { text-align: center; } .ls-md-table .ls-al-r { text-align: right; }
+.ls-card { max-width: 100%; min-width: 0; }
+
 .ls-transcript { max-height: 11rem; overflow: auto; padding: .4rem .8rem .7rem; font-size: .9rem; line-height: 1.5; }
 .ls-transcript p { margin: 0 0 .15rem; overflow-wrap: anywhere; }
 .ls-transcript .ls-ts { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: .7rem; color: var(--ls-muted); margin-right: .4rem; }
@@ -129,6 +159,17 @@ body a { color: var(--q-t); }
 .ls-attn-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .6rem; }
 .ls-attn-field { display: flex; flex-direction: column; gap: .2rem; font-size: .75rem; font-weight: 600; color: var(--ls-muted); }
 .ls-attn-note { margin: .6rem 0 0; font-size: .75rem; color: var(--ls-muted); }
+
+/* ---- read aloud: sticky "Now reading" bar (above the toasts) and the card being read; the bar takes the card colour, icon and border pattern */
+.ls-reading { position: fixed; left: .75rem; right: .75rem; bottom: .75rem; z-index: 58; display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; padding: .6rem .8rem;
+    border: 4px solid var(--k); border-radius: .9rem; background: var(--ls-bg); color: var(--ls-fg); box-shadow: 0 8px 24px rgba(0, 0, 0, .4); }
+.ls-reading.ls-r { border-style: dashed; } .ls-reading.ls-a { border-style: double; } .ls-reading.ls-x { border-style: dotted; }
+.ls-reading-kind { display: inline-flex; align-items: center; gap: .35rem; font-weight: 900; letter-spacing: .06em; color: var(--kt); }
+.ls-reading-title { flex: 1 1 12rem; min-width: 0; font-size: .9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ls-reading-btn { padding: .6rem 1.2rem; font-size: 1rem; border-width: 2px; }
+.ls-reading-btn.ls-stop { background: var(--x); color: #fff; border-color: var(--x); }
+body.ls-is-reading .ls-toasts:not(.ls-toasts-alert) { bottom: 5.5rem; }
+.ls-card.ls-speaking { outline: 3px solid var(--k); outline-offset: 2px; }
 
 @media (prefers-reduced-motion: reduce) {
     .ls-live-dot, .ls-spin, .ls-card.ls-pop, .ls-banner, .ls-toast { animation: none !important; }
