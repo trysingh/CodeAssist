@@ -74,6 +74,7 @@ class ListenAnalyzeRequest(BaseModel):
     transcript: str
     checkpoint: str = ""            # the rolling summary so far
     open_questions: list[str] = []
+    topic: str = ""                 # optional meeting topic (capped to 200 characters in the prompt)
     web: str = "auto"               # auto | on | off
     model: str = ""
     runner: str = ""

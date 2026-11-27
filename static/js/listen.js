@@ -18,6 +18,13 @@
 
     const ANALYZE_GAP_MS = 25000, ANALYZE_MIN_CHARS = 120, ITEM_CAP = 200, SESSION_CAP = 20, TRANSCRIPT_CAP = 500, OVERLAP_CHARS = 200;
     const QUESTION_WORDS = ['who', 'what', 'why', 'how', 'when', 'where', 'can', 'could', 'should', 'is', 'are', 'do', 'does', 'kya', 'kaise', 'kyun'];
+    /* attention guard: off = 0 minutes / calls. Sensitivity -> relevance threshold (below it a round counts as off-topic). */
+    const OFFTOPIC_GAP_MS = 120000, MIN_CONTENT_WORDS = 12, HOUR_MS = 3600000, STALL_MS = 30000;
+    const SENSITIVITY = { low: 0.2, med: 0.35, high: 0.5 };
+    const ATTENTION_DEFAULTS = { idleOnTopicMin: 15, idleOffTopicMin: 5, hiddenMin: 2, sessionLimitMin: 90, offTopicSensitivity: 'med', maxCallsPerHour: 60,
+                                 offTopicRounds: 3, offTopicThreshold: 0.35, offTopicGapMs: OFFTOPIC_GAP_MS, confirmSec: 60 };
+    const FILLERS = new Set(['um', 'umm', 'uh', 'uhh', 'er', 'erm', 'hmm', 'hm', 'mm', 'mmm', 'mhm', 'ah', 'oh', 'ok', 'okay', 'yeah', 'yep', 'yes', 'yup', 'nope',
+                             'haan', 'han', 'hanji', 'ji', 'accha', 'acha', 'achha', 'theek', 'thik', 'bas']);
 
     /* ------------------------------------------------------------------ pure helpers */
     function normalizeKey(text) {
@@ -32,13 +39,85 @@
         return QUESTION_WORDS.indexOf(first) !== -1;
     }
 
-    /** state: {newChars, lastAnalyzeAt, questionPending}. '' = not yet, else the reason ('question' | 'interval'). The caller handles "one in flight". */
+    /** state: {newChars, lastAnalyzeAt, questionPending, gapMs (optional, default ANALYZE_GAP_MS)}. '' = not yet, else the reason ('question' | 'interval'). The caller handles "one in flight". */
     function shouldAnalyze(state, nowMs) {
         const s = state || {};
         if (!(s.newChars > 0)) return '';
         if (s.questionPending) return 'question';
-        if (nowMs - (s.lastAnalyzeAt || 0) >= ANALYZE_GAP_MS && s.newChars >= ANALYZE_MIN_CHARS) return 'interval';
+        if (nowMs - (s.lastAnalyzeAt || 0) >= (s.gapMs > 0 ? s.gapMs : ANALYZE_GAP_MS) && s.newChars >= ANALYZE_MIN_CHARS) return 'interval';
         return '';
+    }
+
+    /* ---- attention guard (pure) */
+    /** saved JSON (or anything) -> full settings; invalid / unknown values fall back to the defaults. A value of 0 means "off" for that rule. */
+    function attentionSettings(saved) {
+        const s = Object.assign({}, ATTENTION_DEFAULTS), v = (saved && typeof saved === 'object') ? saved : {};
+        ['idleOnTopicMin', 'idleOffTopicMin', 'hiddenMin', 'sessionLimitMin', 'maxCallsPerHour', 'offTopicRounds', 'offTopicGapMs', 'confirmSec'].forEach(k => {
+            if (typeof v[k] === 'number' && isFinite(v[k]) && v[k] >= 0) s[k] = v[k];
+        });
+        if (typeof v.offTopicThreshold === 'number' && v.offTopicThreshold > 0 && v.offTopicThreshold <= 1) s.offTopicThreshold = v.offTopicThreshold;
+        if (SENSITIVITY[v.offTopicSensitivity]) s.offTopicSensitivity = v.offTopicSensitivity;
+        return s;
+    }
+
+    /** state: {listening, offTopic, lastInteraction, hiddenSince (0 = visible), listenMs (listening time since the last confirmation)}.
+        null = all fine, else {reason: 'session-limit' | 'hidden' | 'idle-offtopic' | 'idle', minutes} (the limit that was hit). */
+    function attentionDue(state, nowMs, settings) {
+        const s = state || {}, c = attentionSettings(settings);
+        if (!s.listening) return null;
+        const mins = ms => ms / 60000, idle = mins(nowMs - (s.lastInteraction || 0));
+        if (c.sessionLimitMin > 0 && mins(s.listenMs || 0) >= c.sessionLimitMin) return { reason: 'session-limit', minutes: c.sessionLimitMin };
+        if (c.hiddenMin > 0 && s.hiddenSince && mins(nowMs - s.hiddenSince) >= c.hiddenMin && idle >= c.hiddenMin) return { reason: 'hidden', minutes: c.hiddenMin };
+        const lim = s.offTopic ? c.idleOffTopicMin : c.idleOnTopicMin;
+        if (lim > 0 && idle >= lim) return { reason: s.offTopic ? 'idle-offtopic' : 'idle', minutes: lim };
+        return null;
+    }
+
+    /** status-strip text: paused | off | hidden Nm | idle Nm | active */
+    function attentionLabel(state, nowMs) {
+        const s = state || {};
+        if (s.paused) return 'paused';
+        if (!s.listening) return 'off';
+        const hid = s.hiddenSince ? Math.floor((nowMs - s.hiddenSince) / 60000) : 0, idle = Math.floor((nowMs - (s.lastInteraction || 0)) / 60000);
+        return hid >= 1 ? 'hidden ' + hid + 'm' : idle >= 1 ? 'idle ' + idle + 'm' : 'active';
+    }
+
+    /** true when the new text has fewer than 12 meaningful words once fillers (um, uh, ok, yeah, hmm, haan, accha, theek, ...) are removed */
+    function isLowContent(text) {
+        const words = String(text == null ? '' : text).normalize('NFKC').toLowerCase().match(/[\p{L}\p{M}\p{N}']+/gu) || [];
+        return words.filter(w => !FILLERS.has(w)).length < MIN_CONTENT_WORDS;
+    }
+
+    /** state: {offTopic, streak}; analysis: parsed round (on_topic / relevance optional); settings: {offTopicRounds, offTopicSensitivity | offTopicThreshold, offTopicGapMs}.
+        -> {offTopic, streak, changed: '' | 'entered' | 'exited', muted (this round is off-topic chatter while in the off-topic state), gapMs}. An unparsed round changes nothing. */
+    function updateTopicState(state, analysis, settings) {
+        const st = state || {}, a = analysis || {}, c = settings || {};
+        const th = SENSITIVITY[c.offTopicSensitivity] || (c.offTopicThreshold > 0 ? c.offTopicThreshold : SENSITIVITY.med);
+        const need = c.offTopicRounds >= 1 ? Math.floor(c.offTopicRounds) : ATTENTION_DEFAULTS.offTopicRounds;
+        const offGap = c.offTopicGapMs > 0 ? c.offTopicGapMs : OFFTOPIC_GAP_MS;
+        let offTopic = !!st.offTopic, streak = st.streak > 0 ? st.streak : 0, changed = '';
+        const out = () => ({ offTopic, streak, changed, muted: false, gapMs: offTopic ? offGap : ANALYZE_GAP_MS });
+        if (a.ok === false) return out();
+        const offRound = a.on_topic === false || (typeof a.relevance === 'number' && a.relevance < th);
+        if (offTopic) { if (!offRound) { offTopic = false; streak = 0; changed = 'exited'; } }
+        else { streak = offRound ? streak + 1 : 0; if (streak >= need) { offTopic = true; changed = 'entered'; } }
+        return Object.assign(out(), { muted: offTopic && offRound });
+    }
+
+    /** timestamps of recent model calls -> {count (last hour), max (0 = no limit), state: 'ok' | 'warn' (>= 80 %) | 'reached' (>= 100 %)} */
+    function callBudget(timestamps, nowMs, max) {
+        const count = (Array.isArray(timestamps) ? timestamps : []).filter(t => typeof t === 'number' && nowMs - t >= 0 && nowMs - t < HOUR_MS).length;
+        const lim = max > 0 ? max : 0;
+        return { count, max: lim, state: lim && count >= lim ? 'reached' : (lim && count >= lim * 0.8 ? 'warn' : 'ok') };
+    }
+
+    /** Did listening silently stop (screen lock / app in the background)? state: {listening, mode, hasRecog, trackLive (undefined = unknown), hiddenSince, lastAlive}. */
+    function isStalled(state, nowMs) {
+        const s = state || {};
+        if (!s.listening) return false;
+        if (s.trackLive === false) return true;
+        if (s.mode === 'browser' && !s.hasRecog) return true;
+        return !!s.hiddenSince && nowMs - s.hiddenSince > STALL_MS && nowMs - (s.lastAlive || 0) > STALL_MS;
     }
 
     let seq = 0;
@@ -46,12 +125,13 @@
 
     function newSession(id, nowMs) {
         return { id, startedAt: nowMs || Date.now(), repo: '', repoLabel: '', runner: '', summary: '', transcript: [],
-                 questions: [], responses: [], actions: [], alerts: [], checkpoints: [], rounds: [] };
+                 questions: [], responses: [], actions: [], alerts: [], checkpoints: [], rounds: [], topic: '' };
     }
 
     function ensureSession(s) {
         ['transcript', 'questions', 'responses', 'actions', 'alerts', 'checkpoints', 'rounds'].forEach(k => { if (!Array.isArray(s[k])) s[k] = []; });
         if (typeof s.summary !== 'string') s.summary = '';
+        if (typeof s.topic !== 'string') s.topic = '';
         return s;
     }
 
@@ -134,7 +214,8 @@
         const mk = (id, title, message, actions, level) => ({ id, level: level || 'error', title, message, actions });
         const named = {
             'mic-denied': () => mk('mic-denied', 'Microphone blocked', 'The browser did not give access to the microphone. Allow it for this site (lock icon in the address bar > Site settings > Microphone), then retry.', ['retry_mic']),
-            'mic-lost': () => mk('mic-lost', 'Microphone lost', 'The microphone stopped or was unplugged. Nothing is being heard right now.' + (detail ? ' ' + detail : ''), ['retry_mic']),
+            'insecure-origin': () => mk('insecure-origin', 'Microphone unavailable: page opened over http', 'Browsers only allow the microphone on https or localhost' + (detail ? ' (this page: ' + detail + ')' : '') + '. App permission is not the problem. Open CodeAssist over https (certs/ with mkcert, or Tailscale serve; see docs/LISTEN_MODE.md "Phones and other devices"). Quick test on Android Chrome: chrome://flags > "Insecure origins treated as secure" > add this address > Relaunch.', ['copy_https']),
+            'mic-lost': () => mk('mic-lost', 'Microphone lost', 'The microphone stopped or was unplugged. Nothing is being heard right now.' + (detail ? ' ' + detail : ''), ['pick_mic', 'retry_mic']),
             'no-speech-api': () => mk('no-speech-api', 'No speech recognition in this browser', 'Use Chrome or Edge, or set up server speech-to-text (STT_PROVIDER, see docs/VOICE_SETUP.md) and use server mode.', ['use_server_mode']),
             'sr-stuck': () => mk('sr-stuck', 'Speech recognition keeps stopping', 'The browser keeps ending speech recognition, so listening was switched off. Click Restart.', ['restart_listening', 'use_server_mode']),
             'sr-network': () => mk('sr-network', 'Speech recognition lost its network', 'The browser speech service is unreachable. Check the connection and restart.', ['restart_listening', 'use_server_mode']),
@@ -144,6 +225,9 @@
             'tab-hidden': () => mk('tab-hidden', 'This tab has been in the background', 'Some browsers pause speech recognition in hidden tabs. Return to this tab to keep listening reliably.', ['restart_listening'], 'warn'),
             'fallback-browser': () => mk('fallback-browser', 'Switched to browser speech', 'Server speech-to-text failed' + (detail ? ' (' + detail + ')' : '') + '; using the browser speech recognition instead.', [], 'info'),
             'lists-failed': () => mk('lists-failed', 'Could not load repositories or runners', 'The server did not answer.' + (detail ? ' ' + detail : ''), ['reload_lists']),
+            'stalled': () => mk('stalled', 'Listening was interrupted', 'It stopped while the screen was off or the app was in the background' + (detail ? ' (' + detail + ')' : '') + ', so speech in that time was not heard.', ['resume_listening']),
+            'calls-warn': () => mk('calls-warn', 'Nearly at the hourly analysis limit', 'Used ' + (detail || 'most of the allowed') + ' analyses in the last hour. Automatic analysis stops at the limit; Analyze now keeps working.', ['raise_limit'], 'warn'),
+            'calls-limit': () => mk('calls-limit', 'Hourly analysis limit reached', 'Used ' + (detail || 'all the allowed') + ' analyses in the last hour. Automatic analysis is stopped (listening continues) and resumes as older calls age out.', ['raise_limit', 'analyze_now']),
         };
         if (typeof status === 'string' && named[status]) return named[status]();
         let st = Number(status) || 0;
@@ -192,8 +276,42 @@
 
     const rms = (buf) => { let s = 0; for (let i = 0; i < buf.length; i++) s += buf[i] * buf[i]; return Math.sqrt(s / (buf.length || 1)); };
 
-    const pure = { normalizeKey, isQuestionLike, shouldAnalyze, mergeAnalysis, sessionToMarkdown, errorToBanner, newSession, encodeWav, rms,
-                   ANALYZE_GAP_MS, ANALYZE_MIN_CHARS };
+    /* ---- microphone helpers (pure) */
+    const PSEUDO_MIC_IDS = ['default', 'communications'];
+    /** enumerateDevices() result -> [{id, label}] of real audio inputs. 'default' / 'communications' pseudo entries are left out (the "System default" option covers them);
+        empty labels (before permission) become "Microphone N". */
+    function listMics(devices) {
+        const out = [], seen = new Set();
+        (Array.isArray(devices) ? devices : []).forEach(d => {
+            if (!d || d.kind !== 'audioinput') return;
+            const id = String(d.deviceId == null ? '' : d.deviceId);
+            if (PSEUDO_MIC_IDS.indexOf(id) !== -1) return;
+            if (id) { if (seen.has(id)) return; seen.add(id); }
+            const label = String(d.label || '').trim();
+            out.push({ id, label: label || ('Microphone ' + (out.length + 1)) });
+        });
+        return out;
+    }
+    /** saved {id,label} + current mics -> {id, label, status}; ids rotate, so fall back to the exact label. 'missing' keeps the saved label for the message. */
+    function resolveMic(saved, mics) {
+        const list = Array.isArray(mics) ? mics : [];
+        const id = saved && typeof saved.id === 'string' ? saved.id : '', label = saved && typeof saved.label === 'string' ? saved.label : '';
+        if (!id && !label) return { id: '', label: '', status: 'default' };
+        const byId = id ? list.find(m => m.id === id) : null;
+        if (byId) return { id: byId.id, label: byId.label, status: 'matched-id' };
+        const byLabel = label ? list.find(m => m.id && m.label === label) : null;
+        if (byLabel) return { id: byLabel.id, label: byLabel.label, status: 'matched-label' };
+        return { id: '', label, status: 'missing' };
+    }
+    /** audio constraints for getUserMedia: echo cancellation + noise suppression always, an exact deviceId when a mic is chosen. */
+    function micConstraints(id) {
+        const a = { echoCancellation: true, noiseSuppression: true };
+        if (id) a.deviceId = { exact: String(id) };
+        return a;
+    }
+
+    const pure = { normalizeKey, isQuestionLike, shouldAnalyze, mergeAnalysis, sessionToMarkdown, errorToBanner, newSession, encodeWav, rms, listMics, resolveMic, micConstraints,
+                   attentionSettings, attentionDue, attentionLabel, isLowContent, updateTopicState, callBudget, isStalled, ATTENTION_DEFAULTS, ANALYZE_GAP_MS, ANALYZE_MIN_CHARS };
 
     /* ================================================================== page (skipped when there is no DOM, e.g. in node tests) */
     if (typeof document === 'undefined' || !document.getElementById('toggle-btn')) return pure;
@@ -203,7 +321,7 @@
     const icons = () => { try { if (root.lucide) root.lucide.createIcons(); } catch (_) { /* icons are decoration */ } };
 
     /* ---- persistence: localStorage (crag.* JSON, like the main page) with the crag_listen_prefs cookie as a fallback */
-    const PREF_KEYS = ['runner', 'listen.repo', 'listen.web', 'listen.theme', 'listen.tts', 'listen.sound'];
+    const PREF_KEYS = ['runner', 'listen.repo', 'listen.web', 'listen.theme', 'listen.tts', 'listen.sound', 'listen.mic', 'listen.attention'];
     const cookiePrefs = () => { try { const m = document.cookie.match(/(?:^|; )crag_listen_prefs=([^;]*)/); return m ? JSON.parse(decodeURIComponent(m[1])) || {} : {}; } catch (_) { return {}; } };
     const LS = {
         get(k, d) {
@@ -225,6 +343,9 @@
         session: null, pending: '', overlap: '', lastAnalyzeAt: 0, questionPending: false, inFlight: false, queued: false, fails: 0, retryAt: 0, startedAt: 0,
         recog: null, recogStart: 0, quickFails: 0, stream: null, ctx: null, proc: null, node: null, meterTimer: null, level: 0, upload: Promise.resolve(), hiddenTimer: null,
         banners: {}, interim: '', spoken: new Set(),
+        mic: { id: '', label: '' }, mics: [], micPerm: false, micRestored: false, micOp: Promise.resolve(), micBrowserNoted: false, lostBusy: false,
+        attn: attentionSettings(LS.get('listen.attention', null)), ot: { offTopic: false, streak: 0 }, calls: (() => { const v = LS.get('listen.calls', []), now = Date.now(); return Array.isArray(v) ? v.filter(t => typeof t === 'number' && now - t >= 0 && now - t < HOUR_MS) : []; })(),
+        att: { lastInteraction: Date.now(), lastTouch: 0, hiddenSince: document.hidden ? Date.now() : 0, listenMs: 0, lastTick: Date.now(), lastAlive: 0, overlay: null, overlayUntil: 0, notif: null, paused: false, pause: null, budget: 'ok' },
     };
     const SR = root.SpeechRecognition || root.webkitSpeechRecognition || null;
 
@@ -248,7 +369,8 @@
         L.session = newSession(id, Date.now());
         L.session.repo = L.repo; L.session.repoLabel = repoLabel(); L.session.runner = runnerLabel();
         L.pending = ''; L.overlap = ''; L.lastAnalyzeAt = 0; L.questionPending = false; L.interim = '';
-        renderAll(); saveSoon();
+        L.session.topic = String(LS.get('listen.topic', '') || '').slice(0, 200); L.ot = { offTopic: false, streak: 0 };
+        renderAll(); setOffTopicUI(); saveSoon();
     }
 
     /* ---- small DOM helpers (textContent only) */
@@ -262,10 +384,13 @@
     function updateStrip() {
         $('st-repo').textContent = L.repo ? repoLabel() + (L.repo === GENERAL ? '' : ' (' + L.repo + ')') : 'none selected';
         $('st-runner').textContent = runnerLabel();
-        $('st-mic').textContent = (L.mode === 'server' ? 'server speech-to-text' : (SR ? 'browser speech' : 'unavailable')) + (L.listening ? ' (on)' : '');
-        const cp = L.session && L.session.checkpoints[0];
+        $('st-mic').textContent = (L.mode === 'server' ? 'server speech-to-text' : (SR ? 'browser speech' : 'unavailable')) + (L.listening ? ' (on)' : '')
+            + ' · input: ' + (L.mic.id ? L.mic.label + (effMode() === 'browser' ? ' (meter only)' : '') : 'system default');
+        updateMicNote();
+        const cp = L.session && L.session.checkpoints.find(c => c.kind !== 'event');
         $('st-checkpoint').textContent = cp ? fmtTime(cp.ts) : 'none yet';
         $('repo-select').classList.toggle('ls-need', !L.repo);
+        updateAttnStrip();
     }
     function setConn(text) { $('st-conn').textContent = text; }
 
@@ -312,7 +437,12 @@
         default_runner: ['Switch to default runner', () => { setRunner(''); ['runner', 'runner-unconfigured', 'quota', 'auth'].forEach(clearBanner); analyze('retry'); }],
         change_runner: ['Change runner', () => { const s = $('runner-select'); s.focus(); try { s.showPicker && s.showPicker(); } catch (_) { /* focus is enough */ } }],
         focus_repo: ['Choose repository', () => { const s = $('repo-select'); s.focus(); try { s.showPicker && s.showPicker(); } catch (_) { /* focus is enough */ } }],
+        pick_mic: ['Choose microphone', () => { const s = $('mic-select'); s.focus(); try { s.showPicker && s.showPicker(); } catch (_) { /* focus is enough */ } }],
+        copy_https: ['Copy https address', () => { const u = 'https://' + location.host + location.pathname; try { navigator.clipboard.writeText(u).then(() => toast('c', 'Copied ' + u), () => toast('a', u)); } catch (_) { toast('a', u); } }],
         reload_lists: ['Reload', () => { clearBanner('lists-failed'); loadLists(); }],
+        resume_listening: ['Resume listening', () => { ['stalled', 'tab-hidden', 'sr-stuck', 'sr-network'].forEach(clearBanner); L.quickFails = 0; stop(true).then(() => start()); }],
+        raise_limit: ['Raise limit', () => openAttention('maxCallsPerHour')],
+        analyze_now: ['Analyze now', () => analyze('manual')],
     };
 
     function clearBanner(id) { const b = L.banners[id]; if (b) { try { b.remove(); } catch (_) { /* gone */ } delete L.banners[id]; } }
@@ -356,7 +486,7 @@
         list.textContent = '';
         if (!items.length) { list.appendChild(el('p', 'ls-empty', 'Nothing yet.')); return; }
         items.forEach(it => {
-            const label = kind === 'alerts' && it.kind === 'issue' ? 'ISSUE' : P.label;
+            const label = kind === 'alerts' && it.kind === 'issue' ? 'ISSUE' : (kind === 'checkpoints' && it.kind === 'event' ? 'EVENT' : P.label);
             const card = el('div', 'ls-card ls-' + P.cls + (fresh.has(it.id) ? ' ls-pop' : '') + (it.done ? ' ls-done' : ''));
             const head = el('div', 'ls-card-head');
             head.appendChild(icon(P.ico)); head.appendChild(el('span', '', label)); head.appendChild(el('span', 'ls-card-time', fmtTime(it.ts)));
@@ -385,6 +515,7 @@
     }
     function renderAll() {
         Object.keys(PANEL).forEach(k => renderPanel(k)); renderTranscript(); updateStrip(); renderHistory();
+        const ti = $('topic-input'); if (ti) ti.value = (L.session && L.session.topic) || '';
     }
     function renderHistory() {
         const rounds = $('history-rounds'), prev = $('history-sessions');
@@ -425,12 +556,14 @@
     /* ---- live state UI */
     let timerId = null;
     function setListeningUI(on) {
-        $('hero-off').classList.toggle('hidden', on);
+        const paused = !on && L.att.paused;
+        $('hero-off').classList.toggle('hidden', on || paused);
+        $('hero-paused').classList.toggle('hidden', !paused);
         $('live-banner').classList.toggle('hidden', !on);
         const b = $('toggle-btn'); b.setAttribute('aria-pressed', on ? 'true' : 'false');
-        $('toggle-label').textContent = on ? 'Stop listening' : 'Start listening';
+        $('toggle-label').textContent = on ? 'Stop listening' : (paused ? 'Resume listening' : 'Start listening');
         const old = b.querySelector('i,svg'); if (old) { const ni = document.createElement('i'); ni.setAttribute('data-lucide', on ? 'square' : 'mic'); ni.className = 'w-6 h-6'; old.replaceWith(ni); }
-        document.title = on ? '● Listening — Listen Mode' : 'Listen Mode';
+        document.title = on ? '● Listening — Listen Mode' : (paused ? '⏸ Paused — Listen Mode' : 'Listen Mode');
         cue(on ? 'on' : 'off');
         $('live-mode').textContent = L.mode === 'server' ? 'server speech-to-text' : 'browser speech';
         if (timerId) { clearInterval(timerId); timerId = null; }
@@ -455,12 +588,144 @@
 
     /* ---- microphone: level meter + server-mode capture */
     async function openMic() {
-        L.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
-        L.stream.getAudioTracks().forEach(t => t.addEventListener('ended', () => { if (L.listening) { banner('mic-lost'); stop(true); } }));
+        const stream = await getMicStream();
+        L.stream = stream;
+        stream.getAudioTracks().forEach(t => t.addEventListener('ended', () => { if (L.listening && L.stream === stream) onMicLost(); }));
         const AC = root.AudioContext || root.webkitAudioContext;
         L.ctx = new AC();
         if (L.ctx.state === 'suspended') await L.ctx.resume();
         L.node = L.ctx.createMediaStreamSource(L.stream);
+    }
+    /* ---- microphone picker */
+    const effMode = () => ((L.cfg && L.cfg.enabled && L.cfg.mode === 'server') ? 'server' : 'browser');
+    const micLabel = () => (L.mic.id ? L.mic.label : 'System default');
+    const BROWSER_MIC_BASE = "Browser speech always uses the browser's default mic; the level meter uses your pick.";
+    function browserMicText() { return BROWSER_MIC_BASE + (L.cfg && L.cfg.enabled ? ' Use server speech to transcribe from this mic.' : " To change it, use the browser's site settings (address bar mic icon)."); }
+    function updateMicNote() {
+        const n = $('mic-note'); if (!n) return;
+        const show = effMode() === 'browser' && !!L.mic.id;
+        n.classList.toggle('hidden', !show);
+        n.textContent = show ? 'Browser speech uses the default mic; the meter uses this one.' : '';
+        n.title = show ? browserMicText() : '';
+    }
+    function micBrowserBanner() {
+        if (effMode() !== 'browser' || !L.mic.id || L.micBrowserNoted) return;
+        L.micBrowserNoted = true;
+        showBanner({ id: 'mic-browser-mode', level: 'info', title: 'Browser speech mode', message: browserMicText(), actions: (L.cfg && L.cfg.enabled) ? ['use_server_mode'] : [] });
+    }
+    function showMicMissing(label) {
+        showBanner({ id: 'mic-missing', level: 'warn', title: 'Microphone not found', message: "Saved microphone '" + (label || 'unknown') + "' not found — using system default", actions: ['pick_mic'] });
+    }
+    function saveMic() { LS.set('listen.mic', { id: L.mic.id, label: L.mic.label }); }
+    function renderMicSelect() {
+        const sel = $('mic-select'); if (!sel) return;
+        while (sel.firstChild) sel.removeChild(sel.firstChild);
+        const add = (value, text, disabled) => { const o = document.createElement('option'); o.value = value; o.textContent = text; if (disabled) { o.disabled = true; o.title = 'Allow microphone access (press Start) to choose this one'; } sel.appendChild(o); };
+        add('', 'System default');
+        L.mics.forEach(m => add(m.id, m.label, !m.id));
+        if (L.mic.id && !L.mics.some(m => m.id === L.mic.id)) add(L.mic.id, L.mic.label);   // saved, not confirmed yet (labels/ids appear after permission)
+        sel.value = L.mic.id || '';
+        updateStrip();
+    }
+    function restoreMic() {
+        L.micRestored = true;
+        const r = resolveMic(LS.get('listen.mic', null), L.mics);
+        if (r.status === 'matched-id' || r.status === 'matched-label') { L.mic = { id: r.id, label: r.label }; if (r.status === 'matched-label') saveMic(); }
+        else if (r.status === 'missing') { L.mic = { id: '', label: '' }; showMicMissing(r.label); }
+        else L.mic = { id: '', label: '' };
+    }
+    async function refreshMics() {
+        try {
+            if (!(navigator.mediaDevices && navigator.mediaDevices.enumerateDevices)) return;
+            L.mics = listMics(await navigator.mediaDevices.enumerateDevices());
+            if (!L.micRestored && (L.micPerm || L.mics.some(m => m.id))) restoreMic();
+            else if (L.micPerm && L.mic.id) { const m = L.mics.find(x => x.id === L.mic.id); if (m && m.label !== L.mic.label) { L.mic.label = m.label; saveMic(); } }   // real labels are known now
+            renderMicSelect();
+        } catch (e) { warn('mics', e); }
+    }
+    /** getUserMedia with the chosen mic. A stale/missing exact id falls back to the default once (after trying a label match), with a banner. */
+    async function getMicStream() {
+        const gum = id => navigator.mediaDevices.getUserMedia({ audio: micConstraints(id) });
+        const wanted = L.mic.id;
+        let stream;
+        try { stream = await gum(wanted); }
+        catch (e) {
+            if (!wanted || !e || (e.name !== 'OverconstrainedError' && e.name !== 'NotFoundError')) throw e;
+            stream = await gum('');                                  // permission is granted now: labels can be read
+            L.micPerm = true; await refreshMics();
+            const r = resolveMic(L.mic, L.mics);
+            let matched = null;
+            if (r.id && r.id !== wanted) { try { matched = await gum(r.id); } catch (_) { matched = null; } }
+            if (matched) { try { stream.getTracks().forEach(t => t.stop()); } catch (_) { /* closed */ } stream = matched; L.mic = { id: r.id, label: r.label }; saveMic(); }
+            else { const lost = L.mic.label; L.mic = { id: '', label: '' }; showMicMissing(lost); }   // saved preference stays, so re-plugging works next time
+        }
+        L.micPerm = true;
+        refreshMics();                                               // labels are readable now
+        return stream;
+    }
+    /** the active input vanished (track ended / device removed): alert, then try the system default after ~2 s */
+    function onMicLost(detail) {
+        if (!L.listening || L.lostBusy) return;
+        L.lostBusy = true;
+        try { if (L.mode === 'server' && L.flushSegment) L.flushSegment(); } catch (_) { /* nothing buffered */ }
+        const spec = errorToBanner('mic-lost', { detail: detail || '' });
+        spec.title = 'Microphone disconnected'; spec.actions = ['pick_mic', 'retry_mic'];
+        showBanner(spec);
+        stop(true);
+        setTimeout(async () => {
+            L.lostBusy = false;
+            try {
+                if (L.listening) return;
+                await refreshMics();
+                if (!L.mics.length) return;
+                L.mic = { id: '', label: '' }; renderMicSelect();
+                await start();
+                if (L.listening) toast('c', 'Microphone lost — switched to the system default.');
+            } catch (e) { warn('mic-recover', e); }
+        }, 2000);
+    }
+    /** change the input while listening: flush the partial segment, rebuild the stream/audio graph, keep session and panels */
+    function switchMic() {
+        L.micOp = L.micOp.then(async () => {
+            if (!L.listening) return;
+            try { if (L.mode === 'server' && L.flushSegment) L.flushSegment(); } catch (_) { /* nothing buffered */ }
+            L.flushSegment = null;
+            closeMic();
+            try { await openMic(); }
+            catch (e) {
+                closeMic();
+                if (L.mode === 'server') { banner(e && (e.name === 'NotAllowedError' || e.name === 'SecurityError') ? 'mic-denied' : 'mic-lost', { detail: e && e.message }); stop(true); return; }
+                toast('a', 'The level meter could not use that microphone.'); updateStrip(); return;
+            }
+            if (!L.listening) { closeMic(); return; }
+            if (L.mode === 'server') startServerCapture(); else if (L.ctx) startMeterOnly();
+            toast('c', 'Microphone switched to ' + micLabel()); updateStrip();
+        }).catch(e => warn('switchMic', e));
+    }
+    function onMicChange() {
+        const sel = $('mic-select'), v = sel.value, m = L.mics.find(x => x.id === v);
+        L.mic = v ? { id: v, label: m ? m.label : (sel.options[sel.selectedIndex].textContent || '') } : { id: '', label: '' };
+        L.micRestored = true; saveMic(); clearBanner('mic-missing');
+        if (!L.mic.id) clearBanner('mic-browser-mode');
+        updateStrip(); micBrowserBanner();
+        if (L.listening) switchMic();
+    }
+    function initMic() {
+        const saved = LS.get('listen.mic', null);
+        if (saved && typeof saved.id === 'string' && saved.id) L.mic = { id: saved.id, label: String(saved.label || '') };   // tentative until devices are enumerated
+        renderMicSelect();
+        $('mic-select').addEventListener('change', safe('mic', onMicChange));
+        const md = navigator.mediaDevices;
+        if (md && md.addEventListener) md.addEventListener('devicechange', safe('devicechange', async () => {
+            try {
+                await refreshMics();
+                if (L.listening && L.stream) {
+                    const tr = L.stream.getAudioTracks()[0], id = tr && tr.getSettings ? (tr.getSettings().deviceId || '') : '';
+                    if (id && PSEUDO_MIC_IDS.indexOf(id) === -1 && L.mics.some(m => m.id) && !L.mics.some(m => m.id === id)) onMicLost('The active input is no longer available.');
+                }
+            } catch (e) { warn('devicechange', e); }
+        }));
+        refreshMics();
     }
     function closeMic() {
         try { if (L.proc) { L.proc.onaudioprocess = null; L.proc.disconnect(); } } catch (_) { /* closed */ }
@@ -473,7 +738,7 @@
     function startMeterOnly() {
         const an = L.ctx.createAnalyser(); an.fftSize = 1024; L.node.connect(an);
         const buf = new Float32Array(an.fftSize);
-        L.meterTimer = setInterval(() => { try { an.getFloatTimeDomainData(buf); setLevel(rms(buf)); } catch (_) { /* closed */ } }, 100);
+        L.meterTimer = setInterval(() => { try { an.getFloatTimeDomainData(buf); if (L.ctx && L.ctx.state === 'running') L.att.lastAlive = Date.now(); setLevel(rms(buf)); } catch (_) { /* closed */ } }, 100);
     }
 
     /* server mode: simple RMS VAD, a segment ends after pause_ms of silence or ~15 s */
@@ -496,7 +761,7 @@
             try {
                 if (!L.listening) return;
                 const data = e.inputBuffer.getChannelData(0), copy = new Float32Array(data), r = rms(copy), now = Date.now();
-                setLevel(r);
+                setLevel(r); L.att.lastAlive = now;
                 if (now - t0 < 600) { calSum += r; calN++; return; }
                 if (!floor) floor = Math.min(0.02, Math.max(0.002, calN ? calSum / calN : 0.004));
                 const thr = Math.max(0.012, floor * 2.8);
@@ -532,7 +797,9 @@
         const rec = new SR();
         rec.continuous = true; rec.interimResults = true; rec.lang = navigator.language || 'en-US';
         L.recog = rec; L.recogStart = Date.now();
+        rec.onaudiostart = safe('onaudiostart', () => { L.att.lastAlive = Date.now(); });
         rec.onresult = safe('onresult', e => {
+            L.att.lastAlive = Date.now();
             let interim = '';
             for (let i = e.resultIndex; i < e.results.length; i++) {
                 const r = e.results[i], t = (r[0] && r[0].transcript || '').trim();
@@ -564,6 +831,7 @@
         if (!L.repo) { banner('no-repo'); const s = $('repo-select'); s.focus(); return; }
         if (L.runner && !(L.runners.find(r => r.name === L.runner) || {}).configured) { banner('runner-unconfigured', { detail: 'The chosen runner is not configured.' }); return; }
         if (!L.session) startSession();
+        if (root.isSecureContext === false) { banner('insecure-origin', { detail: location.origin }); return; }
         L.mode = (L.cfg && L.cfg.enabled && L.cfg.mode === 'server') ? 'server' : 'browser';
         if (L.mode === 'browser' && !SR) { banner('no-speech-api'); return; }
         try {
@@ -575,7 +843,9 @@
             if (e && e.name === 'NotAllowedError') { banner('mic-denied'); closeMic(); return; }
             closeMic();
         }
-        L.listening = true; L.startedAt = Date.now(); L.quickFails = 0;
+        L.listening = true; L.startedAt = Date.now(); L.quickFails = 0; L.att.lastAlive = Date.now();
+        onResumed();
+        micBrowserBanner();
         ['mic-denied', 'mic-lost', 'sr-stuck', 'sr-network', 'no-speech-api', 'no-repo', 'tab-hidden'].forEach(clearBanner);
         if (L.mode === 'server') startServerCapture(); else { if (L.ctx) startMeterOnly(); startRecognition(); }
         setListeningUI(true); setConn(navigator.onLine === false ? 'offline' : 'online');
@@ -585,7 +855,7 @@
         if (!L.listening && !L.recog && !L.stream) return;
         const wasServer = L.mode === 'server';
         if (wasServer && !interrupted && L.flushSegment) { try { L.flushSegment(); } catch (_) { /* nothing buffered */ } }
-        L.listening = false;
+        L.listening = false; if (!interrupted) L.att.listenMs = 0;
         stopRecognition(); closeMic(); L.interim = ''; renderTranscript();
         setListeningUI(false);
         if (!interrupted && L.pending.trim()) analyze('stop');      // the last words are not lost
@@ -602,19 +872,23 @@
     }
     function maybeAnalyze() {
         try {
-            if (!L.pending.trim()) return;
-            const reason = shouldAnalyze({ newChars: L.pending.length, lastAnalyzeAt: L.lastAnalyzeAt, questionPending: L.questionPending }, Date.now());
+            if (!L.pending.trim() || L.att.paused) return;
+            const off = L.ot.offTopic;      // off-topic chatter: slower checkpoints, and a heard question no longer triggers one at once
+            const reason = shouldAnalyze({ newChars: L.pending.length, lastAnalyzeAt: L.lastAnalyzeAt, questionPending: L.questionPending && !off, gapMs: off ? L.attn.offTopicGapMs : 0 }, Date.now());
+            if (reason === 'interval' && isLowContent(L.pending)) return;     // only fillers / a few words: wait for more (Analyze now and typed questions bypass this)
             if (reason) analyze(reason);
         } catch (e) { warn('maybeAnalyze', e); }
     }
     async function analyze(reason) {
         if (!L.repo) { banner('no-repo'); return; }
+        if (L.att.paused && reason !== 'manual') return;
         if (L.inFlight) { L.queued = true; return; }
         if (!L.pending.trim()) { if (reason === 'manual') toast('c', 'Nothing new to analyze yet.', 2500); return; }
+        if (reason !== 'manual' && checkBudget().state === 'reached') return;      // hourly limit: only "Analyze now" still works
         if (reason !== 'manual' && reason !== 'retry' && reason !== 'stop' && Date.now() < L.retryAt) return;
         if (navigator.onLine === false) { banner('offline'); return; }
         const sent = L.pending, wasQuestion = L.questionPending;
-        L.pending = ''; L.questionPending = false; L.inFlight = true; analyzeStart = Date.now(); setConn('analyzing'); updateAnalyzing();
+        L.pending = ''; L.questionPending = false; L.inFlight = true; analyzeStart = Date.now(); setConn('analyzing'); updateAnalyzing(); recordCall();
         const openQ = L.session.questions.slice(0, 10).map(q => q.text);
         const ac = new AbortController(), tmo = ((L.runners.find(r => r.name === (L.runner || L.defaultRunner)) || {}).timeout_s || 120) * 1000 + 15000;
         const timer = setTimeout(() => ac.abort(), tmo);
@@ -622,7 +896,7 @@
         try {
             const res = await fetch('/api/v1/listen/analyze', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ac.signal,
-                body: JSON.stringify({ repo_id: L.repo, session_id: L.session.id, transcript: (L.overlap ? L.overlap + '\n' : '') + sent, checkpoint: L.session.summary, open_questions: openQ, web: L.web, runner: L.runner }),
+                body: JSON.stringify({ repo_id: L.repo, session_id: L.session.id, transcript: (L.overlap ? L.overlap + '\n' : '') + sent, checkpoint: L.session.summary, open_questions: openQ, topic: (L.session.topic || '').trim().slice(0, 200), web: L.web, runner: L.runner }),
             });
             let body = null; try { body = await res.json(); } catch (_) { /* not JSON */ }
             if (res.ok && body && body.analysis) {
@@ -646,7 +920,9 @@
         saveSoon(); updateStrip();
     }
     function applyAnalysis(analysis) {
-        const added = mergeAnalysis(L.session, analysis, Date.now());
+        const ts = updateTopicState(L.ot, analysis, L.attn);
+        L.ot = ts;      // off-topic chatter keeps the checkpoint and alerts only: no question / response / action cards, toasts or sounds
+        const added = mergeAnalysis(L.session, ts.muted ? Object.assign({}, analysis, { questions: [], responses: [], actions: [] }) : analysis, Date.now());
         if (added.checkpoint) renderPanel('checkpoints', [added.checkpoint.id]); else renderPanel('checkpoints');
         ['questions', 'responses', 'actions', 'alerts'].forEach(k => renderPanel(k, added[k].map(x => x.id)));
         added.questions.forEach(q => { toast('q', 'Question to ask: ' + q.text); autoSpeak('Question. ' + q.text); });
@@ -654,9 +930,150 @@
         if (added.responses.length) toast('r', 'Response ready: ' + added.responses[0].topic);
         if (added.actions.length && !added.questions.length && !added.alerts.length && !added.responses.length) cue('a');
         $('p-questions').open = $('p-questions').open || added.questions.length > 0;
-        updateStrip(); renderHistory();
+        if (ts.changed === 'entered') toast('a', 'Off-topic chatter: analysis slowed to every ' + Math.round(L.attn.offTopicGapMs / 60000 * 10) / 10 + ' min.');
+        else if (ts.changed === 'exited') toast('c', 'Back on topic');
+        setOffTopicUI(); updateStrip(); renderHistory();
     }
     function autoSpeak(t) { if ($('tts-toggle').checked && root.speechSynthesis) speak(t); }
+
+    /* ---- attention guard: presence, "Are you still there?", PAUSED, hourly budget (the rules are the pure helpers above) */
+    const fmtHM = ts => { const d = new Date(ts); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
+    const minLabel = v => (v ? v + ' min' : 'off');
+    const ATTN_FIELDS = [
+        { key: 'idleOnTopicMin', label: 'Ask if idle (on topic)', opts: [5, 10, 15, 30, 0], fmt: minLabel },
+        { key: 'idleOffTopicMin', label: 'Ask if idle (off-topic)', opts: [2, 5, 10, 0], fmt: minLabel },
+        { key: 'hiddenMin', label: 'Ask if tab hidden', opts: [1, 2, 5, 0], fmt: minLabel },
+        { key: 'sessionLimitMin', label: 'Ask every (session limit)', opts: [30, 60, 90, 120, 0], fmt: minLabel },
+        { key: 'offTopicSensitivity', label: 'Off-topic sensitivity', opts: ['low', 'med', 'high'], fmt: v => v },
+        { key: 'maxCallsPerHour', label: 'Max analyses per hour', opts: [30, 60, 120, 0], fmt: v => (v ? String(v) : 'off') },
+    ];
+    function touch(force) { const now = Date.now(); if (force || now - L.att.lastTouch >= 1000) { L.att.lastTouch = now; L.att.lastInteraction = now; } }
+    function resetAttention() { const now = Date.now(); Object.assign(L.att, { lastInteraction: now, lastTouch: now, listenMs: 0, lastTick: now, hiddenSince: document.hidden ? now : 0 }); }
+    function logEvent(text) {
+        const now = Date.now(), it = { id: uid(now), ts: now, text, kind: 'event' };
+        L.session.checkpoints.unshift(it);
+        if (L.session.checkpoints.length > ITEM_CAP) L.session.checkpoints.length = ITEM_CAP;
+        renderPanel('checkpoints', [it.id]); saveSoon();
+        return it;
+    }
+    const trackLive = () => { try { const t = L.stream ? L.stream.getAudioTracks() : []; return t.length ? t.every(x => x.readyState === 'live' && !x.muted) : undefined; } catch (_) { return undefined; } };
+    function setOffTopicUI() { const c = $('offtopic-chip'); if (c) c.classList.toggle('hidden', !L.ot.offTopic); }
+    function updateAttnStrip() {
+        const now = Date.now(), b = callBudget(L.calls, now, L.attn.maxCallsPerHour);
+        $('st-attn').textContent = attentionLabel({ listening: L.listening, paused: L.att.paused, lastInteraction: L.att.lastInteraction, hiddenSince: L.att.hiddenSince }, now);
+        $('st-calls').textContent = b.count + (b.max ? '/' + b.max : ' (no limit)');
+    }
+    function recordCall() { const now = Date.now(); L.calls = L.calls.filter(t => now - t < HOUR_MS); L.calls.push(now); LS.set('listen.calls', L.calls); checkBudget(); }
+    /** banner on entering 80 % / 100 % of the hourly budget, cleared when it drops again (also run every second so the window can recover) */
+    function checkBudget() {
+        const b = callBudget(L.calls, Date.now(), L.attn.maxCallsPerHour);
+        if (b.state !== L.att.budget) {
+            L.att.budget = b.state; clearBanner('calls-warn'); clearBanner('calls-limit');
+            if (b.state === 'warn') banner('calls-warn', { detail: b.count + ' of ' + b.max });
+            else if (b.state === 'reached') banner('calls-limit', { detail: b.count + ' of ' + b.max });
+        }
+        return b;
+    }
+    function attentionText(d) {
+        const m = d.minutes;
+        return ({ idle: 'No activity on this page for ' + m + ' minutes.', 'idle-offtopic': 'Only off-topic chatter, and no activity on this page for ' + m + ' minutes.',
+                  hidden: 'This tab has been in the background for ' + m + ' minutes with no activity.', 'session-limit': 'Listening has run for ' + m + ' minutes since you last confirmed.' })[d.reason] || 'Checking that someone is still here.';
+    }
+    function showAttention(d) {
+        const a = L.att; if (a.overlay) return;
+        a.overlay = { reason: d.reason, prev: document.activeElement };
+        a.overlayUntil = Date.now() + Math.max(5, L.attn.confirmSec) * 1000;
+        $('att-reason').textContent = attentionText(d); $('att-sr').textContent = '';
+        $('att-overlay').classList.remove('hidden'); updateAttentionCountdown(); icons();
+        $('att-confirm').focus();
+        cue('x');
+        try {
+            if (document.hidden && root.Notification && root.Notification.permission === 'granted') {
+                const n = new root.Notification('Are you still there?', { body: attentionText(d) + ' Listening pauses soon without an answer.', tag: 'listen-attention', requireInteraction: true });
+                n.onclick = () => { try { root.focus(); n.close(); } catch (_) { /* gone */ } };
+                a.notif = n;
+            }
+        } catch (e) { warn('notify', e); }
+    }
+    function closeAttention() {
+        const a = L.att, prev = a.overlay && a.overlay.prev;
+        a.overlay = null; $('att-overlay').classList.add('hidden');
+        try { if (a.notif) { a.notif.close(); a.notif = null; } } catch (_) { /* gone */ }
+        try { if (prev && prev.focus && document.contains(prev)) prev.focus(); } catch (_) { /* gone */ }
+    }
+    function updateAttentionCountdown() {
+        const left = Math.max(0, Math.ceil((L.att.overlayUntil - Date.now()) / 1000));
+        $('att-count').textContent = 'Pausing in ' + left + ' s without an answer';
+        if ([45, 30, 15, 10, 5].indexOf(left) !== -1) $('att-sr').textContent = 'Listening pauses in ' + left + ' seconds.';
+        return left;
+    }
+    function confirmPresence() {
+        if (!L.att.overlay) return;
+        closeAttention(); resetAttention(); logEvent('Confirmed presence'); toast('c', 'Thanks, still listening.', 2500); updateAttnStrip();
+    }
+    /** really stops recognition, the mic and analysis (the session is kept); Resume (start()) continues it. why: 'no response' | 'paused by you' */
+    function pauseListening(why) {
+        const a = L.att; closeAttention();
+        if (!L.listening) return;
+        const now = Date.now();
+        a.paused = true; a.pause = { from: now, why, entry: logEvent('Paused ' + fmtHM(now) + '– … (' + why + ')') };
+        $('hero-paused-text').textContent = why === 'no response' ? 'PAUSED — no response' : 'PAUSED';
+        stop(true);
+    }
+    function onResumed() {
+        const a = L.att, p = a.pause; if (!a.paused) return;
+        a.paused = false; a.pause = null; resetAttention();
+        if (p) { p.entry.text = 'Paused ' + fmtHM(p.from) + '–' + fmtHM(Date.now()) + ' (' + p.why + ')'; renderPanel('checkpoints'); saveSoon(); }
+    }
+    function attentionKey(e) {
+        if (e.key === 'Tab') { e.preventDefault(); const b = [$('att-confirm'), $('att-pause')], i = b.indexOf(document.activeElement); b[(i + (e.shiftKey ? -1 : 1) + b.length) % b.length].focus(); return; }
+        if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].indexOf(e.key) !== -1) return;
+        if (document.activeElement === $('att-pause') && (e.key === 'Enter' || e.key === ' ')) return;     // the native click pauses
+        e.preventDefault(); confirmPresence();
+    }
+    function attentionTick() {
+        const a = L.att, now = Date.now();
+        if (L.listening) a.listenMs += Math.max(0, now - a.lastTick);
+        a.lastTick = now;
+        if (a.overlay) {
+            if (!L.listening) closeAttention();
+            else if (updateAttentionCountdown() <= 0) pauseListening('no response');
+        } else {
+            const d = attentionDue({ listening: L.listening, offTopic: L.ot.offTopic, lastInteraction: a.lastInteraction, hiddenSince: a.hiddenSince, listenMs: a.listenMs }, now, L.attn);
+            if (d) showAttention(d);
+        }
+        checkBudget(); updateAttnStrip();
+    }
+    function openAttention(key) {
+        $('attn-panel').classList.remove('hidden'); $('attn-btn').setAttribute('aria-expanded', 'true');
+        const s = $('attn-' + key); if (s) s.focus();
+    }
+    function saveAttention() { LS.set('listen.attention', ATTN_FIELDS.reduce((o, f) => { o[f.key] = L.attn[f.key]; return o; }, {})); }
+    function initAttention() {
+        ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart', 'click', 'change'].forEach(n => document.addEventListener(n, e => { if (e.isTrusted !== false) touch(); }, { passive: true, capture: true }));
+        window.addEventListener('scroll', e => { if (e.isTrusted !== false) touch(); }, { passive: true });     // the window only: the transcript box scrolls by itself
+        window.addEventListener('focus', safe('focus', () => touch(true)));
+        const host = $('attn-fields');
+        ATTN_FIELDS.forEach(f => {
+            const lab = el('label', 'ls-attn-field'), sel = el('select', 'ls-select'), num = typeof f.opts[0] === 'number', opts = f.opts.slice();
+            if (opts.indexOf(L.attn[f.key]) === -1) opts.push(L.attn[f.key]);
+            sel.id = 'attn-' + f.key;
+            opts.forEach(o => { const op = el('option', '', f.fmt(o)); op.value = String(o); sel.appendChild(op); });
+            sel.value = String(L.attn[f.key]);
+            sel.addEventListener('change', safe('attn-setting', () => { L.attn[f.key] = num ? Number(sel.value) : sel.value; saveAttention(); checkBudget(); updateAttnStrip(); }));
+            lab.appendChild(el('span', '', f.label)); lab.appendChild(sel); host.appendChild(lab);
+        });
+        $('attn-btn').addEventListener('click', safe('attn', () => { const p = $('attn-panel'), open = p.classList.contains('hidden'); p.classList.toggle('hidden', !open); $('attn-btn').setAttribute('aria-expanded', String(open)); }));
+        const nb = $('attn-notify'), ns = $('attn-notify-state'), N = root.Notification;
+        const showPerm = () => { nb.disabled = !N || N.permission !== 'default'; ns.textContent = !N ? 'Not supported in this browser' : (N.permission === 'granted' ? 'Enabled' : (N.permission === 'denied' ? 'Blocked in the browser site settings' : 'Off')); };
+        nb.addEventListener('click', safe('notify', () => { Promise.resolve(N.requestPermission()).then(showPerm, showPerm); }));     // permission is only asked on this click
+        showPerm();
+        $('att-confirm').addEventListener('click', safe('att-confirm', confirmPresence));
+        $('att-pause').addEventListener('click', safe('att-pause', () => pauseListening('paused by you')));
+        $('resume-btn').addEventListener('click', safe('resume', () => start()));
+        $('topic-input').addEventListener('input', safe('topic', () => { const v = $('topic-input').value.slice(0, 200); L.session.topic = v; LS.set('listen.topic', v); saveSoon(); }));
+        setInterval(safe('attention', attentionTick), 1000);
+    }
 
     /* ---- preferences + lists */
     function setRunner(name) { L.runner = name || ''; LS.set('runner', L.runner); $('runner-select').value = L.runner; updateStrip(); loadVoiceConfig(); }
@@ -700,6 +1117,8 @@
     function init() {
         try {
             setTheme(LS.get('listen.theme', 'dark'));
+            initMic();
+            if (root.isSecureContext === false) setTimeout(safe('insecure', () => banner('insecure-origin', { detail: location.origin })), 0);
             setWeb(['auto', 'on', 'off'].indexOf(L.web) === -1 ? 'auto' : L.web);
             $('tts-toggle').checked = !!LS.get('listen.tts', false);
             $('sound-toggle').checked = LS.get('listen.sound', true) !== false;
@@ -730,6 +1149,7 @@
                 saveSoon(); setTimeout(() => { startSession(); toast('c', 'New session started. The old one is in History.'); }, 50);
             }));
             document.addEventListener('keydown', safe('keydown', e => {
+                if (L.att.overlay) { attentionKey(e); return; }
                 const tag = (e.target && e.target.tagName || '').toLowerCase();
                 if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.code === 'KeyL' || (e.key || '').toLowerCase() === 'l')) { e.preventDefault(); toggle(); return; }
                 if (e.key === ' ' && !e.ctrlKey && !e.metaKey && !e.altKey && ['input', 'textarea', 'select', 'button', 'summary', 'a'].indexOf(tag) === -1 && !(e.target && e.target.isContentEditable)) { e.preventDefault(); toggle(); }
@@ -740,15 +1160,25 @@
                 if (L.listening && L.mode === 'browser' && !L.recog) { L.quickFails = 0; startRecognition(); }
                 if (L.pending.trim()) analyze('retry');
             }));
+            document.addEventListener('visibilitychange', safe('att-visibility', () => {     // before the handler below, which restarts recognition
+                const a = L.att, now = Date.now();
+                if (document.hidden) { a.hiddenSince = a.hiddenSince || now; return; }
+                const from = a.hiddenSince; a.hiddenSince = 0; touch(true);
+                if (from && isStalled({ listening: L.listening, mode: L.mode, hasRecog: !!L.recog, trackLive: trackLive(), hiddenSince: from, lastAlive: a.lastAlive }, now)) {
+                    const gap = fmtHM(from) + '–' + fmtHM(now);
+                    showBanner(errorToBanner('stalled', { detail: gap })); logEvent('Listening interrupted ' + gap + ' (screen off / app in background)');
+                }
+            }));
             document.addEventListener('visibilitychange', safe('visibility', () => {
                 if (document.hidden && L.listening && L.mode === 'browser') { clearTimeout(L.hiddenTimer); L.hiddenTimer = setTimeout(() => { if (document.hidden && L.listening) banner('tab-hidden'); }, 60000); }
                 else { clearTimeout(L.hiddenTimer); clearBanner('tab-hidden'); if (L.listening && L.mode === 'browser' && !L.recog) startRecognition(); }
             }));
             root.addEventListener('beforeunload', () => { try { if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; const all = loadSessions().filter(s => s.id !== L.session.id); all.unshift(L.session); all.length = Math.min(all.length, SESSION_CAP); LS.set('listen.sessions', all); } } catch (_) { /* best effort */ } });
+            safe('attention-init', initAttention)();
             setInterval(safe('tick', maybeAnalyze), 2000);
             setListeningUI(false);
             renderAll();
-            loadLists().then(() => { if (L.session) { L.session.repo = L.repo; L.session.repoLabel = repoLabel(); L.session.runner = runnerLabel(); } updateStrip(); }).catch(e => warn('lists', e));
+            loadLists().then(() => { if (L.session) { L.session.repo = L.repo; L.session.repoLabel = repoLabel(); L.session.runner = runnerLabel(); } updateStrip(); micBrowserBanner(); }).catch(e => warn('lists', e));
             if (navigator.onLine === false) { setConn('offline'); banner('offline'); }
         } catch (e) { warn('init', e); }
     }

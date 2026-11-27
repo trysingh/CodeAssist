@@ -7,6 +7,10 @@
   actions, alerts and checkpoints. A huge "LISTENING IS OFF" shows when off; every interruption (mic, speech recognition, network, model quota / auth / timeout,
   no repo, runner) gets a prominent banner with a fix button. Sessions are kept in localStorage and as `listen_*` threads; export to Markdown. New route
   `POST /api/v1/listen/analyze`. Docs: `docs/LISTEN_MODE.md`. Code: `services/listen.py`, `views/listen_routes.py`, `static/js/listen.js`. Tests: `tests/test_listen.py`, `tests/js/test_listen.mjs`.
+  - **Attention guard**: "Are you still there?" dialog (idle on / off topic, tab hidden, 90 min session limit; sound + optional notification), PAUSED state that really stops mic and analysis until resumed,
+    optional meeting topic with off-topic detection (`on_topic` / `relevance` from the model, slower checkpoints, low-content pre-filter), an hourly model-call cap, a "Listening was interrupted" banner for phones that stop the mic
+    when the screen locks, and an "Attention & limits" panel (`crag.listen.attention`). See `docs/LISTEN_MODE.md`.
+  - Microphone picker in the header: remembered choice (by id, then by name), switch mid-session without stopping, "Microphone disconnected" alert with auto-fallback to the system default; browser speech mode cannot select a device (noted in the UI). See `docs/LISTEN_MODE.md`.
 - **Voice input for the prompt box** (mic button next to the paperclip, `Ctrl/Cmd+Shift+M`). Speak English, Hindi, Punjabi or a mix; after `VOICE_PAUSE_MS`
   (2500) of silence the audio is transcribed and tidied into a clean English prompt that is APPENDED to the box for review (code identifiers, paths and commands
   kept verbatim, fillers removed). Plain end-of-speech never submits; a spoken trigger phrase at the end (`VOICE_TRIGGER_PHRASES`: "go ahead now", "process now",

@@ -77,6 +77,9 @@ t('sessionToMarkdown', () => {
 
 t('errorToBanner maps statuses, kinds and named conditions', () => {
   const b = (s, body) => L.errorToBanner(s, body);
+  const ins = b('insecure-origin', { detail: 'http://192.168.1.5:10001' });
+  assert.equal(ins.id, 'insecure-origin'); assert.equal(ins.level, 'error');
+  assert.ok(ins.message.includes('http://192.168.1.5:10001') && ins.message.includes('https'));
   assert.equal(b(0).id, 'server-unreachable');
   assert.deepEqual(b(400, { detail: "Unknown runner 'x'" }).actions, ['default_runner', 'change_runner']);
   assert.equal(b(400, { detail: 'Nothing to analyze' }).id, 'bad-request');
@@ -100,6 +103,155 @@ t('encodeWav writes a 16 kHz mono header', () => {
   const w = L.encodeWav(new Float32Array(48000).fill(0.5), 48000, 16000);
   const v = new DataView(w.buffer);
   assert.equal(String.fromCharCode(...w.slice(0, 4)), 'RIFF'); assert.equal(v.getUint32(24, true), 16000); assert.equal(v.getUint32(40, true), 16000 * 2);
+});
+
+t('listMics: audioinput only, no pseudo ids, numbered fallback labels, deduped', () => {
+  const m = L.listMics([
+    { kind: 'audioinput', deviceId: 'default', label: 'Default - Headset' }, { kind: 'audioinput', deviceId: 'communications', label: 'Comms' },
+    { kind: 'audioinput', deviceId: 'a1', label: 'USB Mic' }, { kind: 'audioinput', deviceId: 'a1', label: 'USB Mic' },
+    { kind: 'videoinput', deviceId: 'v1', label: 'Cam' }, { kind: 'audiooutput', deviceId: 'o1', label: 'Speaker' },
+    { kind: 'audioinput', deviceId: 'b2', label: '' }, null]);
+  assert.deepEqual(m, [{ id: 'a1', label: 'USB Mic' }, { id: 'b2', label: 'Microphone 2' }]);
+  assert.deepEqual(L.listMics(undefined), []);
+});
+t('resolveMic: default / id / label / missing', () => {
+  const mics = [{ id: 'a1', label: 'USB Mic' }, { id: 'b2', label: 'Webcam Mic' }];
+  assert.deepEqual(L.resolveMic(null, mics), { id: '', label: '', status: 'default' });
+  assert.deepEqual(L.resolveMic({ id: '', label: '' }, mics), { id: '', label: '', status: 'default' });
+  assert.deepEqual(L.resolveMic({ id: 'b2', label: 'old' }, mics), { id: 'b2', label: 'Webcam Mic', status: 'matched-id' });
+  assert.deepEqual(L.resolveMic({ id: 'zz', label: 'USB Mic' }, mics), { id: 'a1', label: 'USB Mic', status: 'matched-label' });
+  assert.deepEqual(L.resolveMic({ id: 'zz', label: 'Gone' }, mics), { id: '', label: 'Gone', status: 'missing' });
+});
+t('micConstraints: exact deviceId only when a mic is chosen', () => {
+  assert.deepEqual(L.micConstraints(''), { echoCancellation: true, noiseSuppression: true });
+  assert.deepEqual(L.micConstraints('a1'), { echoCancellation: true, noiseSuppression: true, deviceId: { exact: 'a1' } });
+});
+
+// ---- attention guard
+const MIN = 60000;
+t('shouldAnalyze honours a longer gap (off-topic)', () => {
+  const now = 1e6;
+  assert.equal(L.shouldAnalyze({ newChars: 130, lastAnalyzeAt: now - 26000, gapMs: 120000 }, now), '');
+  assert.equal(L.shouldAnalyze({ newChars: 130, lastAnalyzeAt: now - 121000, gapMs: 120000 }, now), 'interval');
+  assert.equal(L.shouldAnalyze({ newChars: 130, lastAnalyzeAt: now - 26000, gapMs: 0 }, now), 'interval');
+});
+
+t('attentionSettings: defaults, valid overrides, junk ignored, 0 = off', () => {
+  const d = L.attentionSettings(null);
+  assert.deepEqual([d.idleOnTopicMin, d.idleOffTopicMin, d.hiddenMin, d.sessionLimitMin, d.maxCallsPerHour, d.offTopicRounds, d.offTopicSensitivity], [15, 5, 2, 90, 60, 3, 'med']);
+  const s = L.attentionSettings({ idleOnTopicMin: 0, hiddenMin: '5', sessionLimitMin: -1, maxCallsPerHour: 120, offTopicSensitivity: 'high', bogus: 1 });
+  assert.equal(s.idleOnTopicMin, 0); assert.equal(s.hiddenMin, 2); assert.equal(s.sessionLimitMin, 90); assert.equal(s.maxCallsPerHour, 120); assert.equal(s.offTopicSensitivity, 'high'); assert.equal(s.bogus, undefined);
+  assert.equal(L.attentionSettings({ offTopicSensitivity: 'nope' }).offTopicSensitivity, 'med');
+});
+
+t('attentionDue: idle on topic / off-topic, hidden, session limit, off switches', () => {
+  const now = 10 * 60 * MIN, base = { listening: true, offTopic: false, lastInteraction: now, hiddenSince: 0, listenMs: 0 };
+  const due = (o, set) => L.attentionDue(Object.assign({}, base, o), now, set);
+  assert.equal(due({}), null);
+  assert.equal(due({ lastInteraction: now - 14 * MIN }), null);
+  assert.deepEqual(due({ lastInteraction: now - 15 * MIN }), { reason: 'idle', minutes: 15 });
+  assert.equal(due({ lastInteraction: now - 6 * MIN }), null);
+  assert.deepEqual(due({ lastInteraction: now - 5 * MIN, offTopic: true }), { reason: 'idle-offtopic', minutes: 5 });
+  assert.equal(due({ lastInteraction: now - 4 * MIN, offTopic: true }), null);
+  // hidden: needs BOTH hidden >= 2 min and no interaction for that long
+  assert.equal(due({ hiddenSince: now - 3 * MIN, lastInteraction: now - 1 * MIN }), null);
+  assert.equal(due({ hiddenSince: now - 1 * MIN, lastInteraction: now - 5 * MIN }), null);
+  assert.deepEqual(due({ hiddenSince: now - 2 * MIN, lastInteraction: now - 2 * MIN }), { reason: 'hidden', minutes: 2 });
+  assert.deepEqual(due({ listenMs: 90 * MIN }), { reason: 'session-limit', minutes: 90 });
+  assert.equal(due({ listenMs: 89 * MIN }), null);
+  // not listening -> never
+  assert.equal(due({ listening: false, lastInteraction: 0, listenMs: 999 * MIN }), null);
+  // off (0) disables a rule; custom values apply
+  assert.equal(due({ lastInteraction: now - 60 * MIN }, { idleOnTopicMin: 0 }), null);
+  assert.equal(due({ listenMs: 500 * MIN }, { sessionLimitMin: 0 }), null);
+  assert.equal(due({ hiddenSince: now - 30 * MIN, lastInteraction: 0 }, { hiddenMin: 0, idleOnTopicMin: 0 }), null);
+  assert.equal(due({ lastInteraction: now - 10 * MIN }, { idleOnTopicMin: 10 }).reason, 'idle');
+  assert.equal(due({ lastInteraction: now - 2 * MIN, offTopic: true }, { idleOffTopicMin: 2 }).reason, 'idle-offtopic');
+});
+
+t('attentionLabel', () => {
+  const now = 100 * MIN, s = { listening: true, lastInteraction: now, hiddenSince: 0 };
+  assert.equal(L.attentionLabel(s, now), 'active');
+  assert.equal(L.attentionLabel(Object.assign({}, s, { lastInteraction: now - 3.5 * MIN }), now), 'idle 3m');
+  assert.equal(L.attentionLabel(Object.assign({}, s, { hiddenSince: now - 1.2 * MIN, lastInteraction: now - 1.2 * MIN }), now), 'hidden 1m');
+  assert.equal(L.attentionLabel({ listening: false }, now), 'off');
+  assert.equal(L.attentionLabel({ listening: false, paused: true }, now), 'paused');
+});
+
+t('isLowContent: fillers and short chatter are skipped, real content is not', () => {
+  assert.equal(L.isLowContent(''), true); assert.equal(L.isLowContent(null), true);
+  assert.equal(L.isLowContent('um uh ok yeah hmm haan accha theek hai ji ok ok yeah um uh hmm accha'), true);
+  assert.equal(L.isLowContent('We should ship the payment service on Friday'), true);                    // 8 words
+  assert.equal(L.isLowContent('Okay so um we should ship the payment service on Friday after the QA team signs off on it'), false);
+  assert.equal(L.isLowContent('one two three four five six seven eight nine ten eleven'), true);        // 11
+  assert.equal(L.isLowContent('one two three four five six seven eight nine ten eleven twelve'), false);  // 12
+  assert.equal(L.isLowContent('ok ok ok ' + 'word '.repeat(11)), true); assert.equal(L.isLowContent('ok ok ok ' + 'word '.repeat(12)), false);
+  assert.equal(L.isLowContent('यह एक परीक्षा है और हम इसे कल सुबह तक पूरा करेंगे ताकि सब ठीक रहे आज'), false);
+});
+
+t('updateTopicState: enter after 3 off rounds, exit after 1 on-topic round, gap', () => {
+  const set = { offTopicRounds: 3, offTopicSensitivity: 'med', offTopicGapMs: 120000 };
+  let st = { offTopic: false, streak: 0 };
+  const off = { ok: true, on_topic: false, relevance: 0.1 }, on = { ok: true, on_topic: true, relevance: 0.9 };
+  st = L.updateTopicState(st, off, set); assert.deepEqual([st.offTopic, st.streak, st.changed, st.muted, st.gapMs], [false, 1, '', false, 25000]);
+  st = L.updateTopicState(st, off, set); assert.equal(st.offTopic, false);
+  st = L.updateTopicState(st, on, set); assert.equal(st.streak, 0);                                     // an on-topic round resets the streak
+  for (let i = 0; i < 2; i++) st = L.updateTopicState(st, off, set);
+  assert.equal(st.offTopic, false);
+  st = L.updateTopicState(st, off, set); assert.deepEqual([st.offTopic, st.changed, st.muted, st.gapMs], [true, 'entered', true, 120000]);
+  st = L.updateTopicState(st, off, set); assert.deepEqual([st.offTopic, st.changed, st.muted], [true, '', true]);
+  st = L.updateTopicState(st, on, set); assert.deepEqual([st.offTopic, st.changed, st.muted, st.streak, st.gapMs], [false, 'exited', false, 0, 25000]);
+});
+
+t('updateTopicState: relevance threshold by sensitivity, defaults, unparsed rounds', () => {
+  const r = (rel, sens) => L.updateTopicState({ offTopic: false, streak: 2 }, { ok: true, on_topic: true, relevance: rel }, { offTopicRounds: 3, offTopicSensitivity: sens }).offTopic;
+  assert.equal(r(0.3, 'med'), true); assert.equal(r(0.4, 'med'), false);
+  assert.equal(r(0.3, 'low'), false); assert.equal(r(0.15, 'low'), true);
+  assert.equal(r(0.45, 'high'), true); assert.equal(r(0.55, 'high'), false);
+  const plain = { offTopicRounds: 3, offTopicThreshold: 0.6 };
+  assert.equal(L.updateTopicState({ streak: 2 }, { relevance: 0.5 }, plain).offTopic, true);
+  assert.equal(L.updateTopicState({ streak: 2 }, {}, plain).offTopic, false);                               // missing fields = on topic
+  assert.equal(L.updateTopicState({ streak: 2 }, null, null).offTopic, false);
+  const kept = L.updateTopicState({ offTopic: true, streak: 3 }, { ok: false, summary: '' }, {});
+  assert.deepEqual([kept.offTopic, kept.changed, kept.muted, kept.gapMs], [true, '', false, 120000]);      // unparsed answer: no change
+  assert.equal(L.updateTopicState({ streak: 0 }, { ok: true, on_topic: false }, { offTopicRounds: 1 }).changed, 'entered');
+});
+
+t('callBudget: rolling hour, 80 % warn, 100 % reached, no limit', () => {
+  const now = 10 * 3600000, ts = n => Array.from({ length: n }, (_, i) => now - i * 1000);
+  assert.deepEqual(L.callBudget(ts(10), now, 60), { count: 10, max: 60, state: 'ok' });
+  assert.equal(L.callBudget(ts(47), now, 60).state, 'ok'); assert.equal(L.callBudget(ts(48), now, 60).state, 'warn');
+  assert.equal(L.callBudget(ts(59), now, 60).state, 'warn'); assert.equal(L.callBudget(ts(60), now, 60).state, 'reached');
+  const old = ts(60).map(t => t - 3500000);                                                               // 58 min old: still counted
+  assert.equal(L.callBudget(old, now, 60).state, 'reached');
+  assert.equal(L.callBudget(old.map(t => t - 200000), now, 60).count, 0);                                  // older than an hour: dropped
+  assert.equal(L.callBudget([now + 5000, 'x', null], now, 60).count, 0);
+  assert.deepEqual(L.callBudget(ts(500), now, 0), { count: 500, max: 0, state: 'ok' });
+  assert.equal(L.callBudget(undefined, now, 60).count, 0);
+});
+
+t('isStalled: lost recognition / ended track / silent while hidden', () => {
+  const now = 1e6, ok = { listening: true, mode: 'browser', hasRecog: true, trackLive: true, hiddenSince: 0, lastAlive: now };
+  const st = o => L.isStalled(Object.assign({}, ok, o), now);
+  assert.equal(st({}), false); assert.equal(st({ listening: false, hasRecog: false }), false);
+  assert.equal(st({ hasRecog: false }), true); assert.equal(st({ mode: 'server', hasRecog: false }), false);
+  assert.equal(st({ trackLive: false }), true); assert.equal(st({ trackLive: undefined }), false);
+  assert.equal(st({ hiddenSince: now - 20000, lastAlive: now - 20000 }), false);                         // hidden only 20 s
+  assert.equal(st({ hiddenSince: now - 60000, lastAlive: now - 40000 }), true);                          // nothing for 40 s
+  assert.equal(st({ hiddenSince: now - 60000, lastAlive: now - 5000 }), false);                          // still alive
+});
+
+t('errorToBanner: attention guard banners', () => {
+  const s = L.errorToBanner('stalled', { detail: '10:00–10:05' });
+  assert.equal(s.id, 'stalled'); assert.deepEqual(s.actions, ['resume_listening']); assert.ok(s.message.includes('10:00–10:05') && /screen was off/.test(s.message)); assert.equal(s.level, 'error');
+  const w = L.errorToBanner('calls-warn', { detail: '48 of 60' });
+  assert.equal(w.level, 'warn'); assert.ok(w.message.includes('48 of 60'));
+  const l = L.errorToBanner('calls-limit', { detail: '60 of 60' });
+  assert.equal(l.title, 'Hourly analysis limit reached'); assert.deepEqual(l.actions, ['raise_limit', 'analyze_now']);
+});
+
+t('sessions carry a topic', () => {
+  assert.equal(L.newSession('x', 1).topic, '');
 });
 
 console.log(`\n${n} passed`);

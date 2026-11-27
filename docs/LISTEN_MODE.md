@@ -32,6 +32,22 @@ Panels collapse; each has a count. **History** (one click) lists this session's 
 ## Keyboard
 `Space` (when not typing) and `Ctrl/Cmd+Shift+L`: start / stop. Cards have Copy, Mark done (actions) and Read aloud; the **Read aloud** toggle reads new questions and alerts automatically (off by default).
 
+## Choosing a microphone
+The **Microphone** list in the header offers *System default* plus every input the browser reports (names appear after the first time you allow the microphone). The choice is remembered (`crag.listen.mic`, matched by device id, then by exact name when the browser changed the id). If the saved microphone is not found, Listen Mode uses the system default and shows a warning with **Choose microphone**.
+- Changing it while listening switches the input without stopping the session; the partly recorded segment is sent first and the transcript and panels are untouched.
+- If the active microphone is unplugged, a red "Microphone disconnected" banner appears (**Choose microphone** / **Retry microphone**); after about 2 s Listen Mode tries the system default if another input exists.
+- **Browser speech mode limitation:** the Web Speech API cannot choose a device. It always listens to the browser's default microphone; only the level meter follows your pick. To transcribe from the chosen microphone use server speech (STT), or change the microphone in the browser's site settings (mic icon in the address bar).
+
+## Phones and other devices (Android / iPhone / another PC)
+Browsers expose the microphone only on **https** or **localhost**. Opened as `http://192.168.x.x:<port>/listen`, Chrome hides it entirely
+(`navigator.mediaDevices` is undefined, so the page shows "Microphone unavailable: page opened over http"); the Android app permission does not help.
+Fixes, best first:
+1. **Tailscale:** `tailscale serve --bg <port>` -> `https://<machine>.<tailnet>.ts.net/listen`, real certificate, nothing to install on the phone.
+2. **mkcert:** certificates in `certs/` (see docs/VOICE_SETUP.md); install mkcert's `rootCA.pem` on the phone
+   (Settings > Security > Encryption & credentials > Install a certificate > CA certificate). If a gateway / reverse proxy fronts the app,
+   terminate TLS there (or point it at the https port), otherwise the phone still sees http.
+3. **Quick test only:** Android Chrome `chrome://flags/#unsafely-treat-insecure-origin-as-secure`, add `http://<pc-ip>:<port>`, Relaunch.
+
 ## Error banners
 A red banner stays at the top until fixed or dismissed, with a button for the fix, and is also logged under Alerts / issues.
 
@@ -46,7 +62,39 @@ A red banner stays at the top until fixed or dismissed, with a button for the fi
 | Model quota (402) / sign-in (401) / timeout (504) / unreachable (503) | **Change runner** or **Retry** |
 | Tab in the background (browser mode) | Return to the tab; some browsers pause recognition |
 
+## Attention guard
+Listen Mode should not run forever on an unattended room, or spend model calls on small talk. The guard (gear icon in the header, "Attention & limits") has four parts.
+
+**"Are you still there?"** A large dialog (focus on the button; Space / Enter / any key or a click confirms) with a 60 s countdown, a sound, and a system notification when the tab is in the background
+(only after you press "Enable notifications" in the panel; the browser asks on that click, never by itself). It appears when, while listening:
+
+| Rule | Default | Choices |
+|---|---|---|
+| No interaction while on topic | 15 min | 5 / 10 / 15 / 30 / off |
+| No interaction while off-topic | 5 min | 2 / 5 / 10 / off |
+| Tab hidden AND no interaction for that long | 2 min | 1 / 2 / 5 / off |
+| Total listening time since the last confirmation | 90 min | 30 / 60 / 90 / 120 / off |
+
+Interaction = pointer, keys, wheel, touch, scrolling the page, focus, clicks / selects (card actions and panels included). "I'm here" resets all timers and logs "Confirmed presence" under Checkpoints.
+
+**PAUSED vs OFF.** No answer in 60 s (or "Pause now") really stops the microphone, speech recognition and analysis, but keeps the session. The page shows an amber "PAUSED — no response" with a pause icon, the tab title
+becomes "⏸ Paused — Listen Mode", and one big **Resume listening** button (also Space / Ctrl+Shift+L) continues the same session. Checkpoints log "Paused hh:mm–hh:mm (no response)". OFF (grey/black "LISTENING IS OFF") means you stopped it yourself.
+
+**Off-topic chatter.** Type an optional *Meeting topic* (kept per session, last value remembered); it is sent with each analysis. The model also returns `on_topic` and `relevance` (0..1). After 3 consecutive rounds that are
+off-topic or below the sensitivity threshold (low 0.2 / med 0.35 / high 0.5) the chip "Off-topic chatter — analysis slowed" appears: checkpoints every 120 s instead of 25 s, a heard question no longer triggers an immediate one, and
+questions / responses / actions of those rounds are dropped (checkpoint and alerts are kept). One on-topic round ends it ("Back on topic"). Independently, auto-analysis is skipped while the new text has fewer than 12
+meaningful words (fillers like um, uh, ok, yeah, hmm, haan, accha, theek do not count). "Analyze now" and typed questions always run.
+
+**Hard limit.** At most 60 model calls in any rolling hour (30 / 60 / 120 / off): a warning at 80 %; at 100 % automatic analysis stops (listening continues) with "Hourly analysis limit reached" and the buttons **Raise limit** and
+**Analyze now** (manual still works). The status strip shows "Attention: active / idle 3m / hidden 1m / paused" and "Calls: n/60 this hour". Settings are one JSON preference, `crag.listen.attention`.
+
+**Android / Pixel note.** Chrome stops the microphone when the screen locks or the app is backgrounded. On return the page checks whether listening really continued; if not, a banner "Listening was interrupted" with **Resume listening**
+appears and the gap is logged under Checkpoints.
+
+**Why.** An open microphone in an empty room keeps transcribing whatever it hears (including other people's private conversations) and keeps calling the model. Stopping after a short, explicit question limits both the privacy exposure
+and the cost; nothing is stopped while someone is clearly using the page.
+
 ## Privacy
 Audio goes only to the configured STT provider (server mode) or to the browser's own speech service (browser mode). The transcript and results are stored
 in this browser's localStorage (`crag.listen.sessions`, last 20 sessions) and every analysis round is saved as a `listen_<session>` thread in the database.
-Preferences use `crag.runner` (shared with the main page), `crag.listen.repo|web|theme|tts`, with the `crag_listen_prefs` cookie as a fallback.
+Preferences use `crag.runner` (shared with the main page), `crag.listen.repo|web|theme|tts|attention`, with the `crag_listen_prefs` cookie as a fallback. The meeting topic is also sent to the model with each analysis.

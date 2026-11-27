@@ -26,6 +26,9 @@ body a { color: var(--q-t); }
 .ls-select, .ls-input { background: var(--ls-soft); color: var(--ls-fg); border: 1px solid var(--ls-line); border-radius: .5rem; padding: .4rem .6rem; font-size: .8rem; max-width: 16rem; }
 .ls-input { max-width: none; }
 .ls-select.ls-need { border-color: var(--x); box-shadow: 0 0 0 3px color-mix(in srgb, var(--x) 40%, transparent); }
+.ls-micwrap { display: inline-flex; align-items: center; gap: .35rem; }
+.ls-micnote { font-size: .7rem; opacity: .85; max-width: 16rem; }
+.ls-micnote.hidden { display: none; }
 .ls-seg { display: inline-flex; border: 1px solid var(--ls-line); border-radius: .5rem; overflow: hidden; }
 .ls-seg button { padding: .4rem .6rem; font-size: .75rem; font-weight: 600; color: var(--ls-fg); background: var(--ls-bg); }
 .ls-seg button[aria-pressed="true"] { background: var(--q); color: #fff; text-decoration: underline; }
@@ -107,6 +110,25 @@ body a { color: var(--q-t); }
 
 .ls-drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(28rem, 100vw); z-index: 50; overflow: auto; padding: .8rem; background: var(--ls-bg); color: var(--ls-fg);
     border-left: 3px solid var(--ls-fg); box-shadow: -8px 0 24px rgba(0, 0, 0, .4); }
+
+/* ---- attention guard: PAUSED hero (amber + double border + pause bars + text, not colour alone), "Are you still there?" overlay, settings panel */
+.ls-chip-off { border-style: dashed; border-color: var(--c); color: var(--c-t); }
+.ls-hero-paused { margin: 1rem 0; padding: 2rem 1rem; text-align: center; border: 8px double var(--a); border-radius: 1.25rem; background: color-mix(in srgb, var(--a) 14%, var(--ls-soft)); }
+.ls-hero-paused .ls-hero-text { font-size: clamp(2rem, 7vw, 5.5rem); color: var(--a-t); display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: .4em; }
+.ls-pause-ico { display: inline-flex; gap: .12em; }
+.ls-pause-ico b { display: block; width: .28em; height: .85em; background: currentColor; border-radius: .05em; }
+.ls-big { display: block; margin: 1rem auto 0; padding: 1rem 2rem; font-size: 1.5rem; font-weight: 800; border-radius: 1rem; background: #E69F00; color: #1a1200; border: 4px solid #7a5200; }
+.ls-big:hover { filter: brightness(1.08); }
+.ls-overlay { position: fixed; inset: 0; z-index: 80; display: flex; align-items: center; justify-content: center; padding: 1rem; background: rgba(0, 0, 0, .75); }
+.ls-overlay-card { width: 100%; max-width: 34rem; padding: 2rem 1.5rem; text-align: center; border: 8px double var(--a); border-radius: 1.25rem; background: var(--ls-bg); color: var(--ls-fg); box-shadow: 0 16px 48px rgba(0, 0, 0, .6); }
+.ls-overlay-title { margin: 0 0 .5rem; font-size: clamp(1.9rem, 6vw, 3rem); font-weight: 900; line-height: 1.1; }
+.ls-overlay-reason { margin: 0; font-size: 1.05rem; color: var(--ls-muted); }
+.ls-overlay-count { margin: 1rem 0 0; font-family: 'JetBrains Mono', ui-monospace, monospace; font-weight: 700; color: var(--a-t); }
+.ls-overlay-card .ls-big { width: 100%; }
+.ls-attn { margin: .5rem .75rem 0; padding: .7rem .8rem; border: 2px solid var(--ls-line); border-radius: .8rem; background: var(--ls-bg); }
+.ls-attn-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: .6rem; }
+.ls-attn-field { display: flex; flex-direction: column; gap: .2rem; font-size: .75rem; font-weight: 600; color: var(--ls-muted); }
+.ls-attn-note { margin: .6rem 0 0; font-size: .75rem; color: var(--ls-muted); }
 
 @media (prefers-reduced-motion: reduce) {
     .ls-live-dot, .ls-spin, .ls-card.ls-pop, .ls-banner, .ls-toast { animation: none !important; }

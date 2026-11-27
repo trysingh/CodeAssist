@@ -34,7 +34,7 @@
         href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500&display=swap"
         rel="stylesheet">
     <script src="https://unpkg.com/lucide@latest"></script>
-    <link rel="stylesheet" href="/static/css/listen.css?v=1">
+    <link rel="stylesheet" href="/static/css/listen.css?v=5">
 </head>
 
 <body class="bg-lightBg dark:bg-darkBg text-slate-900 dark:text-slate-100 min-h-[100dvh] font-sans antialiased">
@@ -61,6 +61,15 @@
             <option value="">Default runner</option>
         </select>
 
+        <span class="ls-micwrap">
+            <i data-lucide="mic" class="w-3.5 h-3.5" aria-hidden="true"></i>
+            <label class="sr-only" for="mic-select">Microphone</label>
+            <select id="mic-select" class="ls-select" title="Microphone">
+                <option value="">System default</option>
+            </select>
+            <span id="mic-note" class="ls-micnote hidden" role="note"></span>
+        </span>
+
         <div id="web-chips" class="ls-seg" role="group" aria-label="Web search">
             <button type="button" data-web="auto" aria-pressed="true">Web: auto</button>
             <button type="button" data-web="on" aria-pressed="false">on</button>
@@ -72,6 +81,7 @@
             <button id="new-session-btn" type="button" class="ls-btn" title="Start a fresh session (the current one stays in History)"><i data-lucide="file-plus" class="w-4 h-4"></i><span>New session</span></button>
             <label class="ls-btn cursor-pointer" title="Sound cues: two rising notes = question, one note = response, two equal notes = action, three falling notes = alert or problem"><input id="sound-toggle" type="checkbox" class="mr-1" checked><i data-lucide="bell-ring" class="w-4 h-4"></i><span>Sounds</span></label>
             <label class="ls-btn cursor-pointer" title="Automatically read new questions and alerts aloud"><input id="tts-toggle" type="checkbox" class="mr-1"><i data-lucide="volume-2" class="w-4 h-4"></i><span>Read aloud</span></label>
+            <button id="attn-btn" type="button" class="ls-btn" aria-controls="attn-panel" aria-expanded="false" title="Attention &amp; limits" aria-label="Attention and limits settings"><i data-lucide="settings" class="w-4 h-4"></i></button>
             <button id="theme-btn" type="button" class="ls-btn" title="Toggle light / dark" aria-label="Toggle light or dark theme"><i data-lucide="sun-moon" class="w-4 h-4"></i></button>
         </div>
     </header>
@@ -83,7 +93,20 @@
         <span class="ls-pill"><i data-lucide="mic" class="w-3.5 h-3.5"></i>Mic: <b id="st-mic">checking…</b></span>
         <span class="ls-pill"><i data-lucide="flag" class="w-3.5 h-3.5"></i>Last checkpoint: <b id="st-checkpoint">none yet</b></span>
         <span class="ls-pill"><i data-lucide="wifi" class="w-3.5 h-3.5"></i>Connection: <b id="st-conn">online</b></span>
+        <span class="ls-pill"><i data-lucide="user-check" class="w-3.5 h-3.5"></i>Attention: <b id="st-attn">off</b></span>
+        <span class="ls-pill"><i data-lucide="gauge" class="w-3.5 h-3.5"></i>Calls: <b id="st-calls">0/60</b> this hour</span>
     </div>
+
+    <!-- Attention & limits (gear icon): when to ask "Are you still there?", off-topic sensitivity, hourly call cap. Saved as crag.listen.attention -->
+    <section id="attn-panel" class="ls-attn hidden" aria-label="Attention and limits">
+        <div id="attn-fields" class="ls-attn-grid"></div>
+        <p class="ls-attn-note">"off" switches a rule off. Without an answer to "Are you still there?" listening pauses: the microphone, speech recognition and analysis stop (the session is kept).</p>
+        <div class="flex flex-wrap items-center gap-2 mt-2">
+            <button id="attn-notify" type="button" class="ls-btn"><i data-lucide="bell" class="w-4 h-4"></i><span>Enable notifications</span></button>
+            <span id="attn-notify-state" class="ls-live-small" role="status"></span>
+            <span class="ls-live-small">A notification is only sent while this tab is in the background.</span>
+        </div>
+    </section>
 
     <main class="max-w-6xl mx-auto px-3 pb-24">
 
@@ -91,6 +114,14 @@
         <section id="hero-off" class="ls-hero-off" aria-live="polite">
             <p class="ls-hero-text">LISTENING IS OFF</p>
             <p class="ls-hero-hint"><b>1.</b> Pick a repository (or General) &nbsp; <b>2.</b> Press <b>Start listening</b> (or the Space bar)</p>
+        </section>
+
+        <!-- PAUSED: no answer to "Are you still there?" (amber, pause icon + text; different from OFF) -->
+        <section id="hero-paused" class="ls-hero-paused hidden" aria-live="polite">
+            <p class="ls-hero-text"><span class="ls-pause-ico" aria-hidden="true"><b></b><b></b></span><span id="hero-paused-text">PAUSED — no response</span></p>
+            <p class="ls-hero-hint">The microphone, speech recognition and analysis are stopped. Your session is kept.</p>
+            <button id="resume-btn" type="button" class="ls-big">Resume listening</button>
+            <p class="ls-hero-hint">Or press Space / Ctrl+Shift+L</p>
         </section>
 
         <!-- ON: sticky, always visible -->
@@ -102,6 +133,7 @@
             <span id="live-mode" class="ls-live-small"></span>
             <span class="ls-live-small ls-live-note">Everything heard and answered is saved below</span>
             <span id="analyzing" class="ls-chip hidden" role="status"><i data-lucide="loader" class="w-3.5 h-3.5 ls-spin"></i><span id="analyzing-text">Analyzing…</span></span>
+            <span id="offtopic-chip" class="ls-chip ls-chip-off hidden" role="status"><i data-lucide="message-circle-off" class="w-3.5 h-3.5"></i><span>Off-topic chatter — analysis slowed</span></span>
         </section>
 
         <!-- Controls -->
@@ -110,6 +142,8 @@
                 <i data-lucide="mic" class="w-6 h-6"></i><span id="toggle-label">Start listening</span>
             </button>
             <span class="text-xs text-slate-500 dark:text-slate-400">Space or Ctrl/Cmd+Shift+L</span>
+            <label class="sr-only" for="topic-input">Meeting topic (optional)</label>
+            <input id="topic-input" type="text" maxlength="200" autocomplete="off" placeholder="Meeting topic (optional, helps spot off-topic chatter)" class="ls-input min-w-[14rem] max-w-sm">
             <span id="analyzing-off" class="ls-chip hidden" role="status"><i data-lucide="loader" class="w-3.5 h-3.5 ls-spin"></i><span id="analyzing-off-text">Analyzing…</span></span>
             <button id="analyze-btn" type="button" class="ls-btn ml-auto" title="Analyze what was heard since the last checkpoint"><i data-lucide="sparkles" class="w-4 h-4"></i><span>Analyze now</span></button>
             <form id="ask-form" class="flex gap-1.5 flex-1 min-w-[16rem] max-w-xl">
@@ -157,6 +191,18 @@
         </p>
     </main>
 
+    <!-- "Are you still there?": focus stays on the buttons; any key or click confirms -->
+    <div id="att-overlay" class="ls-overlay hidden">
+        <div class="ls-overlay-card" role="alertdialog" aria-modal="true" aria-labelledby="att-title" aria-describedby="att-reason">
+            <h2 id="att-title" class="ls-overlay-title">Are you still there?</h2>
+            <p id="att-reason" class="ls-overlay-reason"></p>
+            <p id="att-count" class="ls-overlay-count" aria-hidden="true"></p>
+            <p id="att-sr" class="sr-only" aria-live="polite"></p>
+            <button id="att-confirm" type="button" class="ls-big">I'm here — keep listening</button>
+            <button id="att-pause" type="button" class="ls-btn mt-3">Pause now</button>
+        </div>
+    </div>
+
     <!-- History drawer -->
     <aside id="history-drawer" class="ls-drawer hidden" aria-label="History" role="dialog" aria-modal="false">
         <div class="flex items-center gap-2 mb-2">
@@ -170,7 +216,7 @@
         <div id="history-sessions" class="ls-list"></div>
     </aside>
 
-    <script src="/static/js/listen.js"></script>
+    <script src="/static/js/listen.js?v=5"></script>
 </body>
 
 </html>

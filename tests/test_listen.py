@@ -174,4 +174,41 @@ def test_listen_page_renders():
     app.include_router(listen_routes.router)
     r = TestClient(app).get("/listen")
     assert r.status_code == 200 and "text/html" in r.headers["content-type"]
-    assert "LISTENING IS OFF" in r.text and "/static/js/listen.js" in r.text and "listen.css?v=1" in r.text
+    assert "LISTENING IS OFF" in r.text and "/static/js/listen.js?v=" in r.text and "listen.css?v=" in r.text
+
+
+# ------------------------------------------------------------------ attention guard: topic / relevance
+def test_prompt_includes_topic_and_asks_for_relevance():
+    p = build_analysis_prompt("x", "", [], "Q3 launch plan")
+    assert "MEETING TOPIC" in p and "Q3 launch plan" in p and '"on_topic"' in p and '"relevance"' in p
+    assert "MEETING TOPIC" not in build_analysis_prompt("x", "", []) and '"on_topic"' in build_analysis_prompt("x", "", [])
+    assert "work-related discussion" in build_analysis_prompt("x", "", [], "  ")
+    assert "T" * 200 in build_analysis_prompt("x", "", [], "T" * 500) and "T" * 201 not in build_analysis_prompt("x", "", [], "T" * 500)
+
+
+def test_parse_on_topic_and_relevance_normalized():
+    r = parse_analysis(json.dumps(dict(GOOD, on_topic=False, relevance=0.2)))
+    assert r["on_topic"] is False and r["relevance"] == 0.2
+    assert parse_analysis(json.dumps(dict(GOOD, on_topic=True, relevance=7)))["relevance"] == 1.0
+    assert parse_analysis(json.dumps(dict(GOOD, relevance=-3)))["relevance"] == 0.0
+    assert parse_analysis(json.dumps(dict(GOOD, relevance="0.4")))["relevance"] == 0.4
+    assert parse_analysis(json.dumps(dict(GOOD, on_topic="false")))["on_topic"] is False
+    for junk in ("maybe", None, [], {}, 5, "nan"):
+        r = parse_analysis(json.dumps(dict(GOOD, on_topic=junk, relevance=junk)))
+        assert r["on_topic"] is True and r["relevance"] == 1.0, junk
+    assert parse_analysis('{"relevance": NaN}')["relevance"] == 1.0
+
+
+def test_parse_without_topic_keys_keeps_legacy_shape_and_fallback_defaults():
+    assert "on_topic" not in parse_analysis(json.dumps(GOOD)) and "relevance" not in parse_analysis(json.dumps(GOOD))
+    f = parse_analysis("not json at all")
+    assert f["on_topic"] is True and f["relevance"] == 1.0
+
+
+def test_analyze_accepts_topic_and_puts_it_in_the_prompt(make_client):
+    ctl = FakeController(answer=json.dumps(dict(GOOD, on_topic=False, relevance=0.1)))
+    r = make_client(ctl).post("/api/v1/listen/analyze", json={**BODY, "topic": "Payments migration"})
+    assert r.status_code == 200 and r.json()["analysis"]["on_topic"] is False and r.json()["analysis"]["relevance"] == 0.1
+    assert "Payments migration" in ctl.seen[0][2]
+    ctl2 = FakeController()
+    assert make_client(ctl2).post("/api/v1/listen/analyze", json=BODY).status_code == 200 and "MEETING TOPIC" not in ctl2.seen[0][2]

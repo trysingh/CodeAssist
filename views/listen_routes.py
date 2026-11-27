@@ -49,7 +49,7 @@ async def listen_analyze(req: ListenAnalyzeRequest):
     runner, token_mode = chat_choice(req.runner, req.token_mode)
     controller = get_controller()
     thread_id = f"listen_{req.session_id}"
-    prompt = build_analysis_prompt(transcript, req.checkpoint, req.open_questions)
+    prompt = build_analysis_prompt(transcript, req.checkpoint, req.open_questions, req.topic)
     try:
         await controller.db.init_db()
         await controller.db.create_thread(thread_id, req.repo_id, f"Listen {req.session_id}")
