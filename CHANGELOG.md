@@ -2,6 +2,11 @@
 
 ## v3.2 (unreleased)
 ### Added
+- **Listen Mode** (`/listen`, ear icon in the header): a silent meeting assistant. It keeps listening (browser speech or the voice STT providers), checkpoints the
+  discussion about every 25 s or at once when a question is heard, and fills colour-blind-safe (Okabe-Ito) panels of questions to ask, prepared responses, pending
+  actions, alerts and checkpoints. A huge "LISTENING IS OFF" shows when off; every interruption (mic, speech recognition, network, model quota / auth / timeout,
+  no repo, runner) gets a prominent banner with a fix button. Sessions are kept in localStorage and as `listen_*` threads; export to Markdown. New route
+  `POST /api/v1/listen/analyze`. Docs: `docs/LISTEN_MODE.md`. Code: `services/listen.py`, `views/listen_routes.py`, `static/js/listen.js`. Tests: `tests/test_listen.py`, `tests/js/test_listen.mjs`.
 - **Voice input for the prompt box** (mic button next to the paperclip, `Ctrl/Cmd+Shift+M`). Speak English, Hindi, Punjabi or a mix; after `VOICE_PAUSE_MS`
   (2500) of silence the audio is transcribed and tidied into a clean English prompt that is APPENDED to the box for review (code identifiers, paths and commands
   kept verbatim, fillers removed). Plain end-of-speech never submits; a spoken trigger phrase at the end (`VOICE_TRIGGER_PHRASES`: "go ahead now", "process now",

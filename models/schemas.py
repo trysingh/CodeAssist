@@ -67,6 +67,19 @@ class ChatRequest(BaseModel):
     token_mode: str = ""            # empty = server setting; auto | lean | normal
 
 
+class ListenAnalyzeRequest(BaseModel):
+    """POST /api/v1/listen/analyze: one Listen Mode checkpoint (transcript since the last one + the rolling summary)."""
+    repo_id: str                    # an ingested repo id or '__general__' (web)
+    session_id: str                 # [A-Za-z0-9_-]{1,40}; the thread is listen_<session_id>
+    transcript: str
+    checkpoint: str = ""            # the rolling summary so far
+    open_questions: list[str] = []
+    web: str = "auto"               # auto | on | off
+    model: str = ""
+    runner: str = ""
+    token_mode: str = ""
+
+
 class VoiceTextRequest(BaseModel):
     """POST /api/v1/voice/refine (a browser-mode transcript) and /api/v1/voice/speak (text to read aloud)."""
     text: str

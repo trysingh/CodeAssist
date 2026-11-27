@@ -69,6 +69,8 @@ def main():
         tls = _tls_options()
         print(f"       Serving on {'https' if tls else 'http'}://{settings.host}:{settings.port}"
               + (f" (cert {tls['ssl_certfile']})" if tls else ""), flush=True)
+        _shown = "localhost" if settings.host in ("0.0.0.0", "::", "") else settings.host
+        print(f"       Listen Mode (silent meeting assistant): {'https' if tls else 'http'}://{_shown}:{settings.port}/listen", flush=True)
         uvicorn.run("views.api_view:app", host=settings.host, port=settings.port, reload=False, **tls)
         return
 

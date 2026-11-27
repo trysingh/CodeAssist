@@ -20,6 +20,7 @@ from services.llm_errors import (InternalErrorMiddleware, ModelAuthError, ModelQ
                                  auth_error_response, quota_error_response, timeout_error_response, unavailable_error_response)
 from services import action_log
 from views.voice_routes import router as voice_router
+from views import listen_routes
 
 
 
@@ -29,6 +30,7 @@ app.add_exception_handler(ModelAuthError, auth_error_response)      # bad / miss
 app.add_exception_handler(ModelTimeoutError, timeout_error_response)            # the model endpoint hung (openai.APITimeoutError, httpx.ReadTimeout ...): readable 504 {"kind": "timeout"}
 app.add_exception_handler(ModelUnavailableError, unavailable_error_response)    # the model endpoint cannot be reached (connection refused / failed): readable 503
 app.add_middleware(InternalErrorMiddleware)     # anything else that escapes a route: JSON 500 {"detail": "Type: message", "kind": "internal"} + one logged traceback (HTTPException / validation errors never get here)
+app.include_router(listen_routes.router)    # /listen page + /api/v1/listen/analyze (silent meeting assistant); bound to the controller below
 app.include_router(voice_router)    # /api/v1/voice/*: speech-to-text, clean-English prompt, trigger phrases, read-aloud (services/speech)
 controller = EngineController()
 
@@ -107,6 +109,8 @@ def _chat_choice(runner: str, token_mode: str):
         return check_chat_choice(runner, token_mode)
     except (RunnerConfigError, ValueError) as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+listen_routes.bind(controller, _chat_choice)
 
 @app.get("/static/{file_type}/{file_name}")
 async def serve_static(file_type: str, file_name: str):

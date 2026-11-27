@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#0b0f19">
+    <title>Listen Mode</title>
+    <script>
+        /* theme before first paint (same keys as listen.js: localStorage crag.listen.theme, cookie crag_listen_prefs as fallback) */
+        (function () {
+            var t = null;
+            try { t = JSON.parse(localStorage.getItem('crag.listen.theme')); } catch (e) { /* storage blocked */ }
+            if (!t) { try { var m = document.cookie.match(/(?:^|; )crag_listen_prefs=([^;]*)/); if (m) t = JSON.parse(decodeURIComponent(m[1])).theme; } catch (e) { /* no cookie */ } }
+            if (t === 'light') document.documentElement.classList.remove('dark');
+        })();
+    </script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        darkBg: '#0b0f19', cardBg: '#111827', cardBorder: '#1f2937', accentBlue: '#3b82f6', successGreen: '#10b981',
+                        lightBg: '#f8fafc', lightCardBg: '#ffffff', lightCardBorder: '#e2e8f0'
+                    },
+                    fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'], mono: ['JetBrains Mono', 'ui-monospace', 'monospace'] }
+                }
+            }
+        }
+    </script>
+    <link
+        href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500&display=swap"
+        rel="stylesheet">
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <link rel="stylesheet" href="/static/css/listen.css?v=1">
+</head>
+
+<body class="bg-lightBg dark:bg-darkBg text-slate-900 dark:text-slate-100 min-h-[100dvh] font-sans antialiased">
+
+    <!-- Interruptions: prominent, stacked, dismissible (also logged in the Alerts panel) -->
+    <div id="banners" class="ls-banners" role="region" aria-label="Problems that need attention"></div>
+
+    <!-- Toasts: polite for questions/responses, assertive for alerts -->
+    <div id="toasts" class="ls-toasts" aria-live="polite"></div>
+    <div id="toasts-alert" class="ls-toasts ls-toasts-alert" role="alert" aria-live="assertive"></div>
+
+    <!-- Top bar -->
+    <header class="bg-lightCardBg dark:bg-cardBg border-b border-lightCardBorder dark:border-cardBorder px-3 py-2 flex flex-wrap items-center gap-2">
+        <a href="/" class="ls-btn ls-btn-ghost" title="Back to CodeAssist" aria-label="Back to CodeAssist"><i data-lucide="arrow-left" class="w-4 h-4"></i><span>CodeAssist</span></a>
+        <h1 class="text-sm font-bold flex items-center gap-1.5 mr-1"><i data-lucide="ear" class="w-4 h-4"></i>Listen Mode</h1>
+
+        <label class="sr-only" for="repo-select">Repository</label>
+        <select id="repo-select" class="ls-select" title="Repository or General (web)">
+            <option value="">1. Pick a repository…</option>
+        </select>
+
+        <label class="sr-only" for="runner-select">Runner</label>
+        <select id="runner-select" class="ls-select" title="Runner (chat model backend)">
+            <option value="">Default runner</option>
+        </select>
+
+        <div id="web-chips" class="ls-seg" role="group" aria-label="Web search">
+            <button type="button" data-web="auto" aria-pressed="true">Web: auto</button>
+            <button type="button" data-web="on" aria-pressed="false">on</button>
+            <button type="button" data-web="off" aria-pressed="false">off</button>
+        </div>
+
+        <div class="ml-auto flex items-center gap-1.5">
+            <button id="history-btn" type="button" class="ls-btn" aria-controls="history-drawer" aria-expanded="false" title="History (H)"><i data-lucide="history" class="w-4 h-4"></i><span>History</span></button>
+            <button id="new-session-btn" type="button" class="ls-btn" title="Start a fresh session (the current one stays in History)"><i data-lucide="file-plus" class="w-4 h-4"></i><span>New session</span></button>
+            <label class="ls-btn cursor-pointer" title="Sound cues: two rising notes = question, one note = response, two equal notes = action, three falling notes = alert or problem"><input id="sound-toggle" type="checkbox" class="mr-1" checked><i data-lucide="bell-ring" class="w-4 h-4"></i><span>Sounds</span></label>
+            <label class="ls-btn cursor-pointer" title="Automatically read new questions and alerts aloud"><input id="tts-toggle" type="checkbox" class="mr-1"><i data-lucide="volume-2" class="w-4 h-4"></i><span>Read aloud</span></label>
+            <button id="theme-btn" type="button" class="ls-btn" title="Toggle light / dark" aria-label="Toggle light or dark theme"><i data-lucide="sun-moon" class="w-4 h-4"></i></button>
+        </div>
+    </header>
+
+    <!-- Status strip: selection, runner, mic mode, last checkpoint, connection -->
+    <div id="status-strip" class="ls-strip" role="status" aria-label="Selection and connection details">
+        <span class="ls-pill"><i data-lucide="folder-git-2" class="w-3.5 h-3.5"></i>Repo: <b id="st-repo">none</b></span>
+        <span class="ls-pill"><i data-lucide="cpu" class="w-3.5 h-3.5"></i>Runner: <b id="st-runner">default</b></span>
+        <span class="ls-pill"><i data-lucide="mic" class="w-3.5 h-3.5"></i>Mic: <b id="st-mic">checking…</b></span>
+        <span class="ls-pill"><i data-lucide="flag" class="w-3.5 h-3.5"></i>Last checkpoint: <b id="st-checkpoint">none yet</b></span>
+        <span class="ls-pill"><i data-lucide="wifi" class="w-3.5 h-3.5"></i>Connection: <b id="st-conn">online</b></span>
+    </div>
+
+    <main class="max-w-6xl mx-auto px-3 pb-24">
+
+        <!-- OFF: huge, unmistakable -->
+        <section id="hero-off" class="ls-hero-off" aria-live="polite">
+            <p class="ls-hero-text">LISTENING IS OFF</p>
+            <p class="ls-hero-hint"><b>1.</b> Pick a repository (or General) &nbsp; <b>2.</b> Press <b>Start listening</b> (or the Space bar)</p>
+        </section>
+
+        <!-- ON: sticky, always visible -->
+        <section id="live-banner" class="ls-live hidden" aria-live="polite">
+            <span class="ls-live-dot" aria-hidden="true"></span>
+            <span class="ls-live-text">LISTENING</span>
+            <span id="live-timer" class="ls-live-timer" aria-label="Elapsed time">00:00</span>
+            <span class="ls-meter" role="meter" aria-label="Microphone level" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="meter"><span id="meter-fill"></span></span>
+            <span id="live-mode" class="ls-live-small"></span>
+            <span class="ls-live-small ls-live-note">Everything heard and answered is saved below</span>
+            <span id="analyzing" class="ls-chip hidden" role="status"><i data-lucide="loader" class="w-3.5 h-3.5 ls-spin"></i><span id="analyzing-text">Analyzing…</span></span>
+        </section>
+
+        <!-- Controls -->
+        <section class="flex flex-wrap items-center gap-3 my-4">
+            <button id="toggle-btn" type="button" class="ls-toggle" aria-pressed="false">
+                <i data-lucide="mic" class="w-6 h-6"></i><span id="toggle-label">Start listening</span>
+            </button>
+            <span class="text-xs text-slate-500 dark:text-slate-400">Space or Ctrl/Cmd+Shift+L</span>
+            <span id="analyzing-off" class="ls-chip hidden" role="status"><i data-lucide="loader" class="w-3.5 h-3.5 ls-spin"></i><span id="analyzing-off-text">Analyzing…</span></span>
+            <button id="analyze-btn" type="button" class="ls-btn ml-auto" title="Analyze what was heard since the last checkpoint"><i data-lucide="sparkles" class="w-4 h-4"></i><span>Analyze now</span></button>
+            <form id="ask-form" class="flex gap-1.5 flex-1 min-w-[16rem] max-w-xl">
+                <label class="sr-only" for="ask-input">Ask about</label>
+                <input id="ask-input" type="text" autocomplete="off" placeholder="Ask about… (typed question is analyzed immediately)" class="ls-input flex-1">
+                <button type="submit" class="ls-btn"><i data-lucide="send" class="w-4 h-4"></i><span>Ask</span></button>
+            </form>
+        </section>
+
+        <!-- Live transcript -->
+        <details id="p-transcript" class="ls-panel ls-panel-neutral" open>
+            <summary><i data-lucide="captions" class="w-4 h-4"></i><span class="ls-label">TRANSCRIPT</span><span id="cnt-transcript" class="ls-count">0</span></summary>
+            <div id="transcript" class="ls-transcript" tabindex="0" aria-label="Live transcript"></div>
+        </details>
+
+        <!-- Colour-blind-safe sections: colour + icon + label + border pattern -->
+        <div class="grid gap-3 lg:grid-cols-2 mt-3">
+            <details id="p-questions" class="ls-panel ls-q" open>
+                <summary><i data-lucide="help-circle" class="w-4 h-4"></i><span class="ls-label">QUESTIONS TO ASK</span><span id="cnt-questions" class="ls-count">0</span></summary>
+                <div id="list-questions" class="ls-list"></div>
+            </details>
+            <details id="p-responses" class="ls-panel ls-r" open>
+                <summary><i data-lucide="message-square-reply" class="w-4 h-4"></i><span class="ls-label">PREPARED RESPONSES</span><span id="cnt-responses" class="ls-count">0</span></summary>
+                <div id="list-responses" class="ls-list"></div>
+            </details>
+            <details id="p-actions" class="ls-panel ls-a" open>
+                <summary><i data-lucide="clipboard-list" class="w-4 h-4"></i><span class="ls-label">PENDING ACTIONS</span><span id="cnt-actions" class="ls-count">0</span></summary>
+                <div id="list-actions" class="ls-list"></div>
+            </details>
+            <details id="p-alerts" class="ls-panel ls-x" open>
+                <summary><i data-lucide="triangle-alert" class="w-4 h-4"></i><span class="ls-label">ALERTS / ISSUES</span><span id="cnt-alerts" class="ls-count">0</span></summary>
+                <div id="list-alerts" class="ls-list"></div>
+            </details>
+        </div>
+        <details id="p-checkpoints" class="ls-panel ls-c mt-3">
+            <summary><i data-lucide="flag" class="w-4 h-4"></i><span class="ls-label">CHECKPOINTS</span><span id="cnt-checkpoints" class="ls-count">0</span></summary>
+            <div id="list-checkpoints" class="ls-list"></div>
+        </details>
+
+        <p class="mt-6 text-xs text-slate-500 dark:text-slate-400">Legend:
+            <span class="ls-key ls-q">? QUESTION (solid)</span>
+            <span class="ls-key ls-r">&#10003; RESPONSE (dashed)</span>
+            <span class="ls-key ls-a">&#9776; ACTION (double)</span>
+            <span class="ls-key ls-x">&#9650; ALERT (dotted)</span>
+        </p>
+    </main>
+
+    <!-- History drawer -->
+    <aside id="history-drawer" class="ls-drawer hidden" aria-label="History" role="dialog" aria-modal="false">
+        <div class="flex items-center gap-2 mb-2">
+            <h2 class="font-bold text-sm flex-1">History</h2>
+            <button id="export-btn" type="button" class="ls-btn" title="Download this session as Markdown"><i data-lucide="download" class="w-4 h-4"></i><span>Export .md</span></button>
+            <button id="history-close" type="button" class="ls-btn" aria-label="Close history"><i data-lucide="x" class="w-4 h-4"></i></button>
+        </div>
+        <h3 class="text-xs font-semibold uppercase tracking-wide opacity-70 mt-2">This session: analysis rounds</h3>
+        <div id="history-rounds" class="ls-list"></div>
+        <h3 class="text-xs font-semibold uppercase tracking-wide opacity-70 mt-4">Previous sessions</h3>
+        <div id="history-sessions" class="ls-list"></div>
+    </aside>
+
+    <script src="/static/js/listen.js"></script>
+</body>
+
+</html>

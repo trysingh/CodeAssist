@@ -120,6 +120,9 @@ Mic button next to the paperclip (or `Ctrl/Cmd+Shift+M`): speak English / Hindi 
 box for review. End with "go ahead now" (or "ab bhejo", "अब भेजो") to send it. Speech-to-text follows your runner (Gemini, Cloudflare Whisper, OpenAI-compatible,
 OpenAI) or a self-hosted `speaches` server (`STT_BASE_URL`), with the browser's speech recognition as fallback. Details: [docs/VOICE_SETUP.md](docs/VOICE_SETUP.md).
 
+## Listen Mode
+`/listen` is a silent meeting assistant: it keeps listening, checkpoints the discussion and prepares questions to ask, responses, actions and alerts. See [docs/LISTEN_MODE.md](docs/LISTEN_MODE.md).
+
 ## Runners (inference backends)
 Chat and embeddings go through `services/runners/`; the backend is a config choice. The default, `ollama`, is the behaviour the app always had.
 
