@@ -1128,6 +1128,7 @@
         const st = document.body.dataset.state, secs = Math.max(0, Math.floor((Date.now() - analyzeStart) / 1000));
         let mode = L.listening ? 'listening' : (st === 'paused' ? 'paused' : (st === 'error' ? 'error' : 'off')), label = { listening: 'LISTENING', paused: 'PAUSED', error: 'OFF', off: 'OFF' }[mode];
         if (L.inFlight) { mode = 'analyzing'; label = 'ANALYZING\u2026 ' + secs + 's'; }
+        else if (L.finishing) { mode = 'analyzing'; label = 'FINISHING\u2026'; }
         pill.dataset.mode = mode; txt.textContent = label;
     }
     function applyUiState() {
@@ -1467,9 +1468,9 @@
     }
     let analyzeStart = 0;
     function updateAnalyzing() {
-        const on = L.inFlight, s = Math.floor((Date.now() - analyzeStart) / 1000);
+        const on = L.inFlight || L.finishing, s = Math.floor((Date.now() - analyzeStart) / 1000);
         ['analyzing', 'analyzing-off'].forEach(id => { $(id).classList.toggle('hidden', !on || (id === 'analyzing') === !L.listening); });
-        const t = 'Analyzing… ' + s + 's' + (L.reconnecting ? ' · reconnecting…' : '');
+        const t = L.finishing && !L.inFlight ? 'Finishing… catching your last words' : 'Analyzing… ' + s + 's' + (L.reconnecting ? ' · reconnecting…' : '');
         $('analyzing-text').textContent = t; $('analyzing-off-text').textContent = t;
         applyUiState();
     }
@@ -1860,11 +1861,42 @@
         try { rec.start(); } catch (e) { warn('rec.start', e); }
     }
     function stopRecognition() { const r = L.recog; L.recog = null; try { if (r) { r.onend = null; r.onerror = null; r.onresult = null; r.abort(); } } catch (_) { /* stopped */ } }
+    /** Manual Stop in browser mode: ask the recogniser to FINISH (stop(), not abort(), which discards the last words) and collect the final
+        results for up to `ms`. If none arrive, the words still shown as in-progress are kept as the final line, so a short message is never lost. */
+    function finishRecognition(ms) {
+        return new Promise(resolve => {
+            const r = L.recog, tail = (L.interim || '').trim();
+            L.recog = null;
+            if (!r) { if (tail) addFinal(tail); resolve(); return; }
+            let got = false, done = false;
+            const end = () => {
+                if (done) return; done = true;
+                try { r.onresult = null; r.onend = null; r.onerror = null; r.abort(); } catch (_) { /* stopped */ }
+                if (!got && tail && !selfEcho(tail)) addFinal(tail);
+                L.interim = ''; renderTranscript(); resolve();
+            };
+            r.onresult = safe('onresult-final', e => {
+                for (let i = e.resultIndex; i < e.results.length; i++) {
+                    const x = e.results[i], t = (x[0] && x[0].transcript || '').trim();
+                    if (x.isFinal && t && !selfEcho(t)) { addFinal(t); got = true; }
+                }
+            });
+            r.onend = end; r.onerror = end;
+            try { r.stop(); } catch (_) { end(); return; }
+            setTimeout(end, ms);
+        });
+    }
+    /** Manual Stop in server mode: wait (up to `ms`) for the last clip(s) to come back from speech-to-text. */
+    function waitForClips(ms) {
+        const until = Date.now() + ms;
+        return new Promise(resolve => { (function tick() { if ((!L.q.length && !L.qBusy) || Date.now() > until) return resolve(); setTimeout(tick, 150); })(); });
+    }
 
     /* ---- start / stop */
     async function start() {
         if (L.listening) return;
         if (!L.repo || L.choosing) { openChooser(); return; }
+        L.stopFlush = false; clearTimeout(L.stopFlushT);
         if (L.runner && !(L.runners.find(r => r.name === L.runner) || {}).configured) { banner('runner-unconfigured', { detail: 'The chosen runner is not configured.' }); return; }
         if (!L.session) startSession();
         if (root.isSecureContext === false) { banner('insecure-origin', { detail: location.origin }); return; }
@@ -1890,13 +1922,20 @@
     async function stop(interrupted) {
         if (!L.listening && !L.recog && !L.stream) return;
         if (!interrupted) stopReading();
-        const wasServer = L.mode === 'server';
+        const wasServer = L.mode === 'server', wasOffBuf = L.offBuf;
         if ((wasServer || L.offBuf) && !interrupted && L.flushSegment) { try { L.flushSegment(); } catch (_) { /* nothing buffered */ } }
         L.listening = false; if (!interrupted) L.att.listenMs = 0;
-        stopRecognition(); closeMic(); L.interim = ''; renderTranscript();
+        if (interrupted) { stopRecognition(); L.interim = ''; renderTranscript(); }
+        else { L.finishing = true; L.stopFlush = true; updateAnalyzing(); }       // immediate feedback: "Finishing…" until the last words are in
+        const finishing = interrupted ? null : finishRecognition(1500);
+        closeMic();
         L.netDown = false; L.offBuf = false; L.offFull = false; L.offOpened = false; clearTimeout(L.probe); L.probe = null; clearBanner('offline-buffer');
         setListeningUI(false);
-        if (!interrupted && L.pending.trim()) analyze('stop');      // the last words are not lost
+        if (interrupted) return;
+        try { await finishing; if (wasServer || wasOffBuf) await waitForClips(15000); } catch (e) { warn('finish', e); }
+        L.finishing = false; updateAnalyzing();
+        if (L.pending.trim()) analyze('stop', 'manual');      // the last words are not lost; Stop is a deliberate action (thorough under Auto)
+        else if (!L.q.length && !L.inFlight) toast('c', "Didn't catch anything to analyze.", 3000);
     }
     const toggle = () => (L.listening ? stop(false) : start());
 
@@ -1913,6 +1952,10 @@
     function maybeAnalyze() {
         try {
             if (!L.pending.trim() || L.att.paused) return;
+            if (!L.listening) {      // text that lands after a manual Stop (slow speech-to-text, queued clips): analyse it now, once things settle
+                if (L.stopFlush && !L.finishing) { clearTimeout(L.stopFlushT); L.stopFlushT = setTimeout(() => analyze('stop', 'manual'), 800); }
+                return;
+            }
             const off = L.ot.offTopic;      // off-topic chatter: slower checkpoints, and a heard question no longer triggers one at once
             const reason = shouldAnalyze({ newChars: L.pending.length, lastAnalyzeAt: L.lastAnalyzeAt, questionPending: L.questionPending && !off, gapMs: off ? L.attn.offTopicGapMs : 0 }, Date.now());
             if (reason === 'interval' && isLowContent(L.pending)) return;     // only fillers / a few words: wait for more (Analyze now and typed questions bypass this)
@@ -1962,7 +2005,7 @@
                 ok = true; L.fails = 0; L.retryAt = 0; L.lastAnalyzeAt = Date.now(); L.overlap = sent.slice(-OVERLAP_CHARS);
                 ['server-unreachable', 'timeout', 'unavailable', 'server-error', 'offline', 'quota', 'auth', 'runner', 'cancelled'].forEach(clearBanner);
                 L.lastMode = body.token_mode === 'lean' || body.token_mode === 'normal' ? body.token_mode : L.lastMode;
-                applyAnalysis(body.analysis, body.token_mode);
+                applyAnalysis(body.analysis, body.token_mode, { deliberate: !!job.deliberate || !!wasQuestion });
                 setConn('online');
             } else if (out.kind === 'gone') { again = true; setConn('error'); }       // result expired or the server restarted: ask again with the same text
             else if (out.kind === 'deadline') { showBanner(errorToBanner(504, { detail: 'No answer within ' + Math.round((deadline - job.startedAt) / 1000) + ' s.' })); setConn('error'); failed(504); }
@@ -1973,28 +2016,29 @@
             L.job = null; L.inFlight = false; L.reconnecting = false; updateAnalyzing();
         }
         if (!ok) { L.pending = sent + L.pending; if (wasQuestion) L.questionPending = true; }     // nothing is lost: it goes with the next attempt
-        if (L.queued) { L.queued = false; if (ok) setTimeout(() => analyze('queued'), 0); }
+        if (L.queued) { const as = L.queuedAs; L.queued = false; L.queuedAs = null; if (ok || as) setTimeout(() => (as ? analyze(as[0], as[1]) : analyze('queued')), 0); }
         if (again) setTimeout(() => analyze('retry'), 0);
         flushSave(); updateStrip();      // at once: a reload right now must not find the finished job still stored
     }
     async function analyze(reason, via) {
         if (!L.repo) { banner('no-repo'); return; }
         if (L.att.paused && reason !== 'manual') return;
-        if (L.inFlight) { L.queued = true; return; }
+        if (L.inFlight) { L.queued = true; if (reason === 'stop' || reason === 'manual') L.queuedAs = [reason, via]; return; }      // a deliberate request keeps its priority when it runs next
         if (!L.pending.trim()) { if (reason === 'manual') toast('c', 'Nothing new to analyze yet.', 2500); return; }
-        if (reason !== 'manual' && checkBudget().state === 'reached') return;      // hourly limit: only "Analyze now" still works
+        if (reason !== 'manual' && reason !== 'stop' && checkBudget().state === 'reached') return;      // hourly limit: only "Analyze now" and Stop still work
         if (reason !== 'manual' && reason !== 'retry' && reason !== 'stop' && Date.now() < L.retryAt) return;
         if (navigator.onLine === false) { banner('offline'); return; }
         const sent = L.pending, wasQuestion = L.questionPending;
         L.pending = ''; L.questionPending = false; L.inFlight = true; analyzeStart = Date.now(); setConn('analyzing'); updateAnalyzing(); recordCall();
         const openQ = L.session.questions.slice(0, 10).map(q => q.text);
-        const job = { job_id: '', client_job_id: newClientJobId(), sent, wasQuestion, startedAt: analyzeStart,
+        const job = { job_id: '', client_job_id: newClientJobId(), sent, wasQuestion, startedAt: analyzeStart, deliberate: reason === 'stop' || reason === 'manual' || via === 'typed',
             req: { repo_id: L.repo, session_id: L.session.id, transcript: (L.overlap ? L.overlap + '\n' : '') + sent, checkpoint: L.session.summary, open_questions: openQ, topic: (L.session.topic || '').trim().slice(0, 200), web: L.web, runner: L.runner, token_mode: tokenModeFor(depthNow(), via || reason, runnerRemote()) } };
         L.job = job; flushSave();           // saved at once: after a reload / tab kill the job is picked up again
         await runJob(job, false);
     }
-    function applyAnalysis(analysis, mode) {
-        const ts = updateTopicState(L.ot, analysis, L.attn);
+    function applyAnalysis(analysis, mode, opts) {
+        const o = opts || {}, ts = updateTopicState(L.ot, analysis, L.attn);
+        if (o.deliberate) ts.muted = false;     // something the user asked for on purpose (Stop, Analyze now, a typed or spoken question) is never hidden as chatter
         L.ot = ts;      // off-topic chatter keeps the checkpoint and alerts only: no question / response / action cards, toasts or sounds
         const added = mergeAnalysis(L.session, ts.muted ? Object.assign({}, analysis, { questions: [], responses: [], actions: [] }) : analysis, Date.now(), mode);
         if (added.checkpoint) renderPanel('checkpoints', [added.checkpoint.id]); else renderPanel('checkpoints');
@@ -2005,6 +2049,11 @@
         added.alerts.forEach(a => { toast('x', 'Alert: ' + a.text, 10000); autoSpeak('alerts', a); });
         if (added.responses.length) toast('r', 'Response ready: ' + added.responses[0].topic);
         if (added.actions.length && !added.questions.length && !added.alerts.length && !added.responses.length) cue('a');
+        if (!nNew) {      // never end silently: say what the analysis did
+            const sum = String((analysis && analysis.summary) || '').trim();
+            if (ts.muted) toast('a', 'Analyzed: off-topic chatter, no cards added.', 4000);
+            else toast('c', sum ? 'Analyzed, nothing new to add. Summary: ' + (sum.length > 160 ? sum.slice(0, 157) + '…' : sum) : 'Analyzed, nothing new to add.', o.deliberate ? 9000 : 4500);
+        }
         $('p-questions').open = $('p-questions').open || added.questions.length > 0;
         if (ts.changed === 'entered') toast('a', 'Off-topic chatter: analysis slowed to every ' + Math.round(L.attn.offTopicGapMs / 60000 * 10) / 10 + ' min.');
         else if (ts.changed === 'exited') toast('c', 'Back on topic');

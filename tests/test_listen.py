@@ -371,3 +371,9 @@ def test_analyze_still_works_next_to_jobs(job_client):
 def test_listen_ping(job_client):
     d = job_client(FakeController()).get("/api/v1/listen/ping").json()
     assert d["ok"] is True and isinstance(d["ts"], int) and abs(d["ts"] - _time.time() * 1000) < 5000
+
+
+def test_prompt_requires_answering_direct_questions_in_responses():
+    p = build_analysis_prompt("what is the default runner", "", [])
+    assert "DIRECTLY to you" in p and "ALWAYS answer" in p and "never answer it only inside the summary" in p
+
