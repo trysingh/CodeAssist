@@ -39,3 +39,5 @@ readability-lxml>=0.8.1
 playwright>=1.44.0           # optional: only if web_allow_playwright=True (then: playwright install chromium)
 playwright-stealth>=2.0.0    # optional
 langchain-openai
+# --- knowledge library (services/kg) ---
+neo4j>=5.20.0  # optional: only when KG_NEO4J_URI is set

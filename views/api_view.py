@@ -21,6 +21,7 @@ from services.llm_errors import (InternalErrorMiddleware, ModelAuthError, ModelQ
 from services import action_log
 from views.voice_routes import router as voice_router
 from views import listen_routes
+from views import kg_routes
 
 
 
@@ -31,6 +32,7 @@ app.add_exception_handler(ModelTimeoutError, timeout_error_response)            
 app.add_exception_handler(ModelUnavailableError, unavailable_error_response)    # the model endpoint cannot be reached (connection refused / failed): readable 503
 app.add_middleware(InternalErrorMiddleware)     # anything else that escapes a route: JSON 500 {"detail": "Type: message", "kind": "internal"} + one logged traceback (HTTPException / validation errors never get here)
 app.include_router(listen_routes.router)    # /listen page + /api/v1/listen/analyze (silent meeting assistant); bound to the controller below
+app.include_router(kg_routes.router)    # /kg page + /api/v1/kg/* (Knowledge Library: ontology + GraphRAG, services/kg)
 app.include_router(voice_router)    # /api/v1/voice/*: speech-to-text, clean-English prompt, trigger phrases, read-aloud (services/speech)
 controller = EngineController()
 
@@ -76,12 +78,20 @@ async def startup_event():
     # re-syncs offline changes, and the build can run meanwhile.
     controller.warmer.start()
     await controller.restore_all_watchers()
+    try:
+        await kg_routes.startup()
+    except Exception as exc:                # noqa: BLE001 - the knowledge library must never block startup
+        print(f"[startup] kg: {type(exc).__name__}: {exc}", flush=True)
     print(" = " * 30)
     print(f"       Ollama base is looked at from {settings.ollama_base_url}", flush=True)
     print(" = " * 30)
 
 @app.on_event("shutdown")
 async def shutdown_event():
+    try:
+        await kg_routes.shutdown()
+    except Exception as exc:                # noqa: BLE001
+        print(f"[shutdown] kg: {type(exc).__name__}: {exc}", flush=True)
     await controller.warmer.stop()      # also kills a running `docker build` so closing the app is never held up
     await notifier.close()              # flush queued telemetry rows
 

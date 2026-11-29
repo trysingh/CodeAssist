@@ -123,6 +123,9 @@ OpenAI) or a self-hosted `speaches` server (`STT_BASE_URL`), with the browser's 
 ## Listen Mode
 `/listen` is a silent meeting assistant: it keeps listening, checkpoints the discussion and prepares questions to ask, responses, actions and alerts. See [docs/LISTEN_MODE.md](docs/LISTEN_MODE.md).
 
+## Knowledge Library (Ontology + GraphRAG)
+`/kg` ingests a folder of documents (md, txt, html, docx, pdf, images read by the vision model), tracks document versions (Active / Superseded / Draft / Tombstoned), induces a versioned OWL/RDFS ontology, extracts a domain graph and answers temporal, cited questions. See [docs/KNOWLEDGE_LIBRARY.md](docs/KNOWLEDGE_LIBRARY.md).
+
 ## Runners (inference backends)
 Chat and embeddings go through `services/runners/`; the backend is a config choice. The default, `ollama`, is the behaviour the app always had.
 

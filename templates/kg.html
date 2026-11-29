@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#080c15">
+<title>Knowledge Library</title>
+<style>
+:root{--page:#080c15;--bg:#121a2c;--soft:#0a101d;--fg:#f5f7fc;--line:#36445f;--muted:#aab6cc;--q:#56B4E9;--ok:#1fbf94;--warn:#F0B429;--bad:#E8793A;--c:#8392ad;--focus:#ffc23d;
+ --font:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+*{box-sizing:border-box}html{font-size:15px}
+body{margin:0;background:var(--page);color:var(--fg);font-family:var(--font);line-height:1.45}
+a{color:var(--q)}h1,h2,h3,p{margin:0}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+header{display:flex;align-items:center;gap:1rem;padding:.8rem 1.2rem;border-bottom:2px solid var(--line);background:var(--soft);position:sticky;top:0;z-index:5}
+header h1{font-size:1.15rem}header .sp{flex:1}
+.wrap{display:grid;grid-template-columns:300px minmax(0,1fr);gap:1rem;padding:1rem;max-width:1500px;margin:0 auto}
+@media(max-width:900px){.wrap{grid-template-columns:1fr}}
+.card{background:var(--bg);border:2px solid var(--line);border-radius:14px;padding:.9rem 1rem;margin-bottom:1rem}
+.card h2{font-size:1rem;margin-bottom:.6rem;display:flex;align-items:center;gap:.5rem}
+.muted{color:var(--muted)}.small{font-size:.82rem}.mono{font-family:var(--mono)}
+input,select,button,textarea{font:inherit;color:var(--fg)}
+input[type=text],input[type=date],select,textarea{background:var(--soft);border:2px solid var(--line);border-radius:10px;padding:.45rem .6rem;width:100%}
+label{display:block;font-size:.8rem;color:var(--muted);margin:.5rem 0 .2rem}
+.btn{display:inline-flex;align-items:center;gap:.4rem;border:2px solid var(--line);background:var(--bg);border-radius:10px;padding:.4rem .8rem;cursor:pointer;font-weight:600;min-height:38px}
+.btn:hover{border-color:var(--q)}.btn.pri{background:var(--q);color:#021019;border-color:var(--q)}.btn.sm{min-height:30px;padding:.15rem .55rem;font-size:.82rem}
+.lib{display:block;width:100%;text-align:left;border:2px solid var(--line);border-radius:10px;padding:.5rem .6rem;margin-bottom:.4rem;background:var(--soft);cursor:pointer}
+.lib.sel{border-color:var(--q)}.lib b{display:block}
+.chip{display:inline-block;border-radius:999px;padding:.05rem .55rem;font-size:.75rem;font-weight:700;border:1.5px solid var(--c);color:var(--c)}
+.chip.Active,.chip.COMPLETED,.chip.ok{border-color:var(--ok);color:var(--ok)}.chip.Superseded,.chip.SKIPPED{border-color:var(--c);color:var(--c)}
+.chip.Draft,.chip.QUEUED{border-color:var(--warn);color:var(--warn)}.chip.Deprecated,.chip.Tombstoned,.chip.FAILED,.chip.CANCELLED,.chip.bad{border-color:var(--bad);color:var(--bad)}
+.chip.RUNNING{border-color:var(--q);color:var(--q)}.chip.Duplicate{border-style:dashed}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:.5rem}
+.stat{background:var(--soft);border:1.5px solid var(--line);border-radius:10px;padding:.4rem .6rem}.stat b{display:block;font-size:1.25rem}
+.stages{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:.4rem}
+@media(max-width:1100px){.stages{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.stage{background:var(--soft);border:2px solid var(--line);border-radius:10px;padding:.4rem .5rem;min-height:92px}
+.stage.RUNNING{border-color:var(--q)}.stage.COMPLETED{border-color:var(--ok)}.stage.FAILED{border-color:var(--bad)}
+.stage b{font-size:.78rem;letter-spacing:.03em}.bar{height:6px;background:var(--line);border-radius:4px;margin:.35rem 0;overflow:hidden}.bar i{display:block;height:100%;background:var(--q)}
+.stage .sub{font-size:.7rem;color:var(--muted);margin-top:.25rem;border-top:1px dashed var(--line);padding-top:.2rem}
+#log{height:240px;overflow:auto;background:var(--soft);border:2px solid var(--line);border-radius:10px;padding:.4rem .6rem;font-family:var(--mono);font-size:.78rem}
+#log div{white-space:pre-wrap;word-break:break-word}.lvl-warn{color:var(--warn)}.lvl-error{color:var(--bad)}
+table{width:100%;border-collapse:collapse;font-size:.85rem}th,td{text-align:left;padding:.3rem .4rem;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);font-weight:600}
+ul.tree{list-style:none;margin:0;padding-left:1.1rem}ul.tree.root{padding-left:0}ul.tree li{margin:.15rem 0}
+.row{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center}.row>*{flex:0 0 auto}.row .grow{flex:1 1 200px}
+.ans{white-space:pre-wrap;background:var(--soft);border:2px solid var(--line);border-radius:10px;padding:.6rem .8rem;margin:.6rem 0}
+details summary{cursor:pointer;color:var(--q)}pre{background:var(--soft);border:1.5px solid var(--line);border-radius:8px;padding:.5rem;overflow:auto;font-size:.75rem;max-height:260px}
+.badge-ready{font-weight:800}
+</style>
+</head>
+<body>
+<header><h1>Knowledge Library</h1><span class="muted small">ontology-first GraphRAG</span><span class="sp"></span><a href="/">Back to CodeAssist</a></header>
+<div class="wrap">
+<aside>
+ <div class="card"><h2>Add library</h2>
+  <form id="addForm">
+   <label for="fName">Name</label><input type="text" id="fName" placeholder="HR policies">
+   <label for="fPath">Folder path (on the server)</label><input type="text" id="fPath" placeholder="/data/policies or C:\docs\policies" required>
+   <label><input type="checkbox" id="fWatch" checked style="width:auto"> watch for changes</label>
+   <label><input type="checkbox" id="fRun" checked style="width:auto"> start ingestion now</label>
+   <div class="row" style="margin-top:.6rem"><button class="btn pri" type="submit">Add</button><span id="addMsg" class="small bad"></span></div>
+  </form>
+ </div>
+ <div class="card"><h2>Libraries</h2><div id="libs" class="muted small">loading...</div></div>
+</aside>
+<main id="main" hidden>
+ <div class="card"><h2><span id="libName">-</span> <span id="readyChip" class="chip">not ready</span></h2>
+  <div class="small muted mono" id="libPath"></div>
+  <div class="grid" id="counts" style="margin:.7rem 0"></div>
+  <div class="row"><span class="small muted" id="ontoLine"></span><span class="grow"></span>
+   <button class="btn sm" id="bInc">Run (incremental)</button><button class="btn sm" id="bFull">Full rebuild</button><button class="btn sm" id="bCancel">Cancel</button><button class="btn sm" id="bNeo">Sync Neo4j</button></div>
+  <div class="small muted" id="neoMsg"></div>
+ </div>
+ <div class="card"><h2>Pipeline <span class="small muted" id="etaLine"></span></h2><div class="stages" id="stages"></div></div>
+ <div class="card"><h2>Live events</h2>
+  <div class="row" style="margin-bottom:.4rem"><label class="small" for="lvl" style="margin:0">level</label>
+   <select id="lvl" style="width:auto"><option value="">all</option><option>info</option><option>warn</option><option>error</option></select>
+   <span class="small muted">polls every 2 s</span></div>
+  <div id="log" role="log" aria-live="polite"></div></div>
+ <div class="card"><h2>Ontology</h2>
+  <div class="row small" id="dl" style="margin-bottom:.5rem"></div>
+  <div class="row" style="align-items:flex-start;gap:1.2rem">
+   <div style="flex:1 1 280px"><h3 class="small muted">Class tree (support)</h3><div id="tree" class="small"></div></div>
+   <div style="flex:2 1 380px"><h3 class="small muted">Properties</h3><div style="max-height:300px;overflow:auto"><table id="props"></table></div></div></div>
+  <div class="small muted" id="ontoVersions" style="margin-top:.5rem"></div>
+ </div>
+ <div class="card"><h2>Document families &amp; versions</h2><div style="overflow:auto"><table id="fams"></table></div></div>
+ <div class="card"><h2>Ask</h2>
+  <form id="qForm"><div class="row"><input type="text" id="qText" class="grow" placeholder="e.g. How many days of annual leave? / What changed between v1 and v2?" required>
+   <label class="small" for="qAsOf" style="margin:0">as of</label><input type="date" id="qAsOf" style="width:auto"><button class="btn pri" type="submit">Ask</button></div></form>
+  <div id="qOut"></div>
+ </div>
+</main>
+</div>
+<script>
+(function(){
+'use strict';
+var S={lib:null,last:0,sig:'',timer:null,busy:false};
+var STAGES=['SCAN','PARSE','LINEAGE','CHUNK','INDEX','ONTOLOGY','EXTRACT','GRAPH_SYNC'];
+function $(id){return document.getElementById(id);}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function api(path,opt){return fetch('/api/v1/kg'+path,opt).then(function(r){return r.text().then(function(t){var j=null;try{j=JSON.parse(t);}catch(e){}
+ if(!r.ok){throw new Error((j&&j.detail)||t||r.status);}return j!==null?j:t;});});}
+function post(path,body){return api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});}
+function chip(t){return '<span class="chip '+esc(t)+'">'+esc(t)+'</span>';}
+function fmtS(s){if(s==null)return '-';s=Math.round(s);if(s<90)return s+'s';if(s<5400)return Math.round(s/60)+' min';return (s/3600).toFixed(1)+' h';}
+
+function loadLibs(){return api('/libraries').then(function(d){var h='';d.libraries.forEach(function(l){
+ h+='<button class="lib'+(l.library_id===S.lib?' sel':'')+'" data-id="'+esc(l.library_id)+'"><b>'+esc(l.name)+'</b><span class="small muted mono">'+esc(l.root_path)+'</span>'+(l.running?' '+chip('RUNNING'):'')+'</button>';});
+ $('libs').innerHTML=h||'No libraries yet.';
+ Array.prototype.forEach.call($('libs').querySelectorAll('.lib'),function(b){b.onclick=function(){select(b.getAttribute('data-id'));};});}).catch(function(e){$('libs').textContent=e.message;});}
+
+function select(id){S.lib=id;S.last=0;S.sig='';$('log').innerHTML='';$('main').hidden=false;$('qOut').innerHTML='';loadLibs();tick(true);}
+
+function renderStatus(st){
+ var l=st.library,c=st.counts;$('libName').textContent=l.name;$('libPath').textContent=l.root_path+(st.watching?'  (watching)':'');
+ var ready=$('readyChip');ready.textContent=st.ready_for_inference?'ready for graph inferencing':(st.running?'ingesting...':'not ready');ready.className='chip badge-ready '+(st.ready_for_inference?'ok':(st.running?'RUNNING':'QUEUED'));
+ var vs=c.versions_by_status||{};
+ var items=[['files',c.files],['families',c.families],['versions',c.versions],['Active',vs.Active||0],['Superseded',vs.Superseded||0],['Draft',vs.Draft||0],['Tombstoned',vs.Tombstoned||0],['chunks',c.chunks],['entities',c.entities],['relations',c.relations]];
+ $('counts').innerHTML=items.map(function(i){return '<div class="stat"><span class="small muted">'+i[0]+'</span><b>'+esc(i[1])+'</b></div>';}).join('');
+ $('ontoLine').textContent='ontology '+(st.ontology_version?('v'+st.ontology_version+' ('+(st.ontology_mode||'?')+')'):'not published')+' | extraction: '+st.extraction+' | pending extraction: '+st.pending_extraction;
+ var run=st.current_run,jobs={};if(run&&run.jobs){run.jobs.forEach(function(j){jobs[j.stage]=j;});}
+ var est={};if(st.estimate){st.estimate.stages.forEach(function(s){est[s.stage]=s;});
+  $('etaLine').textContent='total ETA '+fmtS(st.estimate.total_eta_s)+' | ready for inference in '+fmtS(st.estimate.ready_for_inference_eta_s);}else{$('etaLine').textContent=run?('last run: '+run.state.toLowerCase()):'';}
+ $('stages').innerHTML=STAGES.map(function(s){var j=jobs[s]||{state:'-',total:0,done:0},pct=j.total?Math.min(100,100*(j.done+(j.failed||0))/j.total):(j.state==='COMPLETED'?100:0);
+  var e=est[s],sub=est.PARSE_OCR&&s==='PARSE'?'<div class="sub">OCR (vision): '+est.PARSE_OCR.pending_items+' img, ~'+fmtS(est.PARSE_OCR.eta_s)+' ('+esc(est.PARSE_OCR.basis)+')</div>':'';
+  return '<div class="stage '+esc(j.state)+'"><b>'+s.replace('_',' ')+'</b><div>'+(j.state==='-'?'<span class="muted small">idle</span>':chip(j.state))+'</div><div class="bar"><i style="width:'+pct+'%"></i></div>'
+   +'<div class="small muted">'+(j.total?(j.done+'/'+j.total+(j.failed?(' ('+j.failed+' failed)'):'')):'')+'</div><div class="small muted">'+(j.state==='RUNNING'&&j.eta_s!=null?('eta '+fmtS(j.eta_s)):(e&&j.state!=='COMPLETED'?('eta '+fmtS(e.eta_s)):''))+'</div>'+sub+'</div>';}).join('');
+ $('bCancel').disabled=!st.running;$('bNeo').hidden=false;
+ var sig=[st.ontology_version,c.versions,c.entities,st.running].join('|');if(sig!==S.sig){S.sig=sig;loadOntology();loadFamilies();}
+}
+
+function loadOntology(){var id=S.lib;
+ $('dl').innerHTML=['ttl','jsonld','cypher','shacl','json'].map(function(f){return '<a class="btn sm" download href="/api/v1/kg/libraries/'+encodeURIComponent(id)+'/ontology?format='+f+'">'+f+'</a>';}).join('');
+ api('/libraries/'+encodeURIComponent(id)+'/ontology?format=json').then(function(d){var o=d.ontology,by={};o.classes.forEach(function(c){(by[c.parent||'']=by[c.parent||'']||[]).push(c);});
+  function node(c){var kids=(by[c.name]||[]);return '<li><b>'+esc(c.name)+'</b> <span class="muted">('+c.support+')</span>'+(c.source==='core'?' <span class="chip">core</span>':'')+(c.deprecated?' '+chip('Deprecated'):'')+(c.synonyms.length?' <span class="muted">~ '+esc(c.synonyms.join(', '))+'</span>':'')+(kids.length?'<ul class="tree">'+kids.map(node).join('')+'</ul>':'')+'</li>';}
+  $('tree').innerHTML='<ul class="tree root">'+(by['']||[]).map(node).join('')+'</ul>';
+  var rows='<tr><th>property</th><th>kind</th><th>domain</th><th>range</th><th>support</th></tr>';
+  o.object_properties.forEach(function(p){rows+='<tr><td class="mono">'+esc(p.name)+(p.characteristics.length?' <span class="muted">['+esc(p.characteristics.join(','))+']</span>':'')+'</td><td>object</td><td>'+esc(p.domain)+'</td><td>'+esc(p.range)+'</td><td>'+p.support+'</td></tr>';});
+  o.datatype_properties.forEach(function(p){rows+='<tr><td class="mono">'+esc(p.name)+'</td><td>datatype</td><td>'+esc(p.domain)+'</td><td>'+esc(p.datatype)+'</td><td>'+p.support+'</td></tr>';});
+  $('props').innerHTML=rows;
+  return api('/libraries/'+encodeURIComponent(id)+'/ontology/versions');}).then(function(v){$('ontoVersions').textContent='versions: '+v.versions.map(function(x){return x.version+(x.published?'':' (rejected)');}).join(', ');})
+ .catch(function(){$('tree').innerHTML='<span class="muted">No ontology published yet.</span>';$('props').innerHTML='';$('ontoVersions').textContent='';});}
+
+function loadFamilies(){api('/libraries/'+encodeURIComponent(S.lib)+'/families').then(function(d){var h='<tr><th>family</th><th>versions (oldest to newest)</th></tr>';
+ d.families.forEach(function(f){h+='<tr><td><b>'+esc(f.title)+'</b></td><td>'+f.versions.map(function(v){return '<div>'+chip(v.status)+' v'+esc(v.version_label)+' <span class="muted mono small">'+esc(v.rel_path)+'</span> <span class="small muted">'+esc(v.effective_from||'')+' - '+esc(v.effective_to||'present')+'</span></div>';}).join('')+'</td></tr>';});
+ $('fams').innerHTML=h;});}
+
+function pollEvents(){var q='/libraries/'+encodeURIComponent(S.lib)+'/events?after='+S.last+'&limit=300'+($('lvl').value?'&level='+$('lvl').value:'');
+ return api(q).then(function(d){if(!d.events.length)return;var box=$('log'),stick=box.scrollTop+box.clientHeight>=box.scrollHeight-30;
+  d.events.forEach(function(e){var div=document.createElement('div');div.className='lvl-'+e.level;div.textContent=e.ts.slice(11,19)+' ['+e.stage+'] '+e.action+' '+(e.detail||'');box.appendChild(div);});
+  while(box.childNodes.length>1500){box.removeChild(box.firstChild);}S.last=d.last_id;if(stick)box.scrollTop=box.scrollHeight;});}
+
+function tick(force){if(!S.lib||S.busy&&!force)return;S.busy=true;
+ api('/libraries/'+encodeURIComponent(S.lib)).then(renderStatus).then(pollEvents).catch(function(e){$('etaLine').textContent=e.message;}).then(function(){S.busy=false;});}
+setInterval(function(){tick(false);},2000);setInterval(loadLibs,10000);
+
+$('addForm').onsubmit=function(ev){ev.preventDefault();$('addMsg').textContent='';
+ post('/libraries',{name:$('fName').value,root_path:$('fPath').value,watch:$('fWatch').checked,run:$('fRun').checked}).then(function(l){$('fPath').value='';$('fName').value='';select(l.library_id);})
+ .catch(function(e){$('addMsg').textContent=e.message;});};
+$('bInc').onclick=function(){post('/libraries/'+S.lib+'/runs',{mode:'incremental'}).then(function(){tick(true);});};
+$('bFull').onclick=function(){if(confirm('Re-parse everything and rebuild the ontology from scratch?'))post('/libraries/'+S.lib+'/runs',{mode:'full'}).then(function(){tick(true);});};
+$('bCancel').onclick=function(){api('/libraries/'+S.lib).then(function(st){if(st.current_run&&st.running)return post('/runs/'+st.current_run.run_id+'/cancel');}).then(function(){tick(true);});};
+$('bNeo').onclick=function(){$('neoMsg').textContent='syncing...';post('/libraries/'+S.lib+'/neo4j/sync').then(function(r){$('neoMsg').textContent='Neo4j: '+r.status+(r.reason?(' - '+r.reason):(r.rows?(' ('+r.rows+' rows)'):''));}).catch(function(e){$('neoMsg').textContent=e.message;});};
+$('lvl').onchange=function(){S.last=0;$('log').innerHTML='';tick(true);};
+$('qForm').onsubmit=function(ev){ev.preventDefault();var out=$('qOut');out.innerHTML='<span class="muted">thinking...</span>';
+ post('/libraries/'+S.lib+'/query',{question:$('qText').value,as_of:$('qAsOf').value||null}).then(function(r){
+  var h='<div class="ans">'+esc(r.answer)+'</div><div class="small muted">route: '+esc(r.route.kind)+' / '+esc(r.route.temporal)+(r.route.as_of?(' ('+esc(r.route.as_of)+')'):'')+'</div>';
+  h+='<table><tr><th>#</th><th>document</th><th>version</th><th>status</th><th>effective</th><th>source</th></tr>'+r.citations.map(function(c){return '<tr><td>['+esc(c.sid)+']</td><td>'+esc(c.doc)+'</td><td>v'+esc(c.version)+'</td><td>'+chip(c.status)+'</td><td class="small">'+esc(c.effective_from||'?')+' - '+esc(c.effective_to||'present')+'</td><td class="mono small">'+esc(c.path)+(c.heading?('#'+esc(c.heading)):'')+'</td></tr>';}).join('')+'</table>';
+  h+='<details><summary>trace</summary><pre>'+esc(JSON.stringify(r.trace,null,2))+'</pre></details>';out.innerHTML=h;}).catch(function(e){out.innerHTML='<span class="bad">'+esc(e.message)+'</span>';});};
+loadLibs().then(function(){var first=$('libs').querySelector('.lib');if(first)select(first.getAttribute('data-id'));});
+})();
+</script>
+</body>
+</html>
