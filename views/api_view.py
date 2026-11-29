@@ -218,6 +218,14 @@ async def get_thread_history(thread_id: str):
     await controller.db.init_db()
     return await controller.db.get_thread_messages(thread_id)
 
+def _kg_meta(thread_id: str):
+    """Knowledge Library facts of the thread's latest turn (library, level, context fingerprint) or None: the UI links back to /kg with it."""
+    try:
+        return (controller.rag_manager.last_retrieval_meta(thread_id) or {}).get("kg") or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 @app.post("/api/v1/chat")
 async def chat_endpoint(req: ChatRequest):
     """Processes a user query inside a specific repository thread and persists messages. Supports cancellation (499)."""
@@ -243,7 +251,7 @@ async def chat_endpoint(req: ChatRequest):
             )
         await controller.db.save_chat_message(req.thread_id, "assistant", response)
         return {"request_id": request_id, "repo_id": req.repo_id, "thread_id": req.thread_id,
-                "base_system": platform.system(), "answer": response}
+                "base_system": platform.system(), "answer": response, "kg": _kg_meta(req.thread_id)}
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
 
@@ -300,7 +308,7 @@ async def chat_with_attachments(
             }
         )
     await controller.db.save_chat_message(thread_id, "assistant", response)
-    return {"request_id": request_id, "repo_id": repo_id, "thread_id": thread_id, "answer": response, "attachments": saved}
+    return {"request_id": request_id, "repo_id": repo_id, "thread_id": thread_id, "answer": response, "attachments": saved, "kg": _kg_meta(thread_id)}
 
 @app.post("/api/v1/repos/{repo_id}/changes")
 async def propose_change(repo_id: str, req: ChangeRequest):

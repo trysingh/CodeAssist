@@ -3,7 +3,7 @@ import time
 
 from kg_fakes import FakeLLM, make_corpus, make_service, run, write
 
-STAGES = ["SCAN", "PARSE", "LINEAGE", "CHUNK", "INDEX", "ONTOLOGY", "EXTRACT", "GRAPH_SYNC"]
+STAGES = ["SCAN", "PARSE", "LINEAGE", "CHUNK", "INDEX", "ONTOLOGY", "EXTRACT", "REFINE", "GRAPH_SYNC"]
 
 
 async def _versions(svc, lib_id):
@@ -49,7 +49,7 @@ def test_end_to_end_lifecycle(tmp_path):
     assert r["run"]["state"] == "COMPLETED"
     jobs = {j["stage"]: j for j in r["run"]["jobs"]}
     assert list(jobs) == STAGES
-    assert [jobs[s]["state"] for s in STAGES] == ["COMPLETED", "COMPLETED", "COMPLETED", "COMPLETED", "SKIPPED", "COMPLETED", "COMPLETED", "SKIPPED"]
+    assert [jobs[s]["state"] for s in STAGES] == ["COMPLETED", "COMPLETED", "COMPLETED", "COMPLETED", "SKIPPED", "COMPLETED", "COMPLETED", "COMPLETED", "SKIPPED"]
     status = {v["rel_path"]: v["status"] for v in r["versions"]}
     assert len(r["versions"]) == 6
     assert status["policies/leave_policy_v1.md"] == "Superseded" and status["policies/leave_policy_v2.md"] == "Active"
@@ -171,3 +171,40 @@ def test_image_without_vision_is_skipped_with_warning(tmp_path):
     r, events, row = run(go())
     assert r["state"] == "COMPLETED" and row["error"] == "needs_ocr"
     assert any(e["action"] == "ocr_unavailable" for e in events)
+
+
+def test_overmerged_families_are_repaired_on_next_run(tmp_path):
+    import json
+    root = tmp_path / "lib"
+    write(root, "db/2.1 ACID Properties.md", "# ACID Properties\n\nAtomicity means all or nothing transactions.\n", mtime=1_700_000_000)
+    write(root, "db/2.2 ACID Properties.md", "# ACID Properties\n\nIsolation levels control concurrent visibility of writes.\n", mtime=1_700_100_000)
+    write(root, "db/Leave Policy v1.md", "# Leave Policy\n\nEmployees receive 20 days.\n", mtime=1_700_000_000)
+    write(root, "db/Leave Policy v2.md", "# Leave Policy\n\nEmployees receive 25 days.\n", mtime=1_700_100_000)
+    svc = make_service()
+
+    async def go():
+        lib = await svc.create_library("demo", str(root), watch=False, run=False)
+        lid = lib["library_id"]
+        await svc.pipeline.run(lid)
+        good = await svc.store.fetchall("SELECT rel_path, family_id, status FROM kg_versions WHERE library_id=?", (lid,))
+        # simulate a DB written by the old algorithm: both ACID docs in one family, older one superseded, stale lineage version
+        acid = [r for r in good if "ACID" in r["rel_path"]]
+        old_fam = acid[0]["family_id"]
+        await svc.store.execute("UPDATE kg_versions SET family_id=? WHERE rel_path LIKE '%ACID%'", (old_fam,))
+        await svc.store.execute("UPDATE kg_versions SET status='Superseded' WHERE rel_path LIKE '%2.1 ACID%'")
+        await svc.store.execute("UPDATE kg_libraries SET settings_json='{}' WHERE library_id=?", (lid,))
+        await svc.pipeline.run(lid)
+        after = await svc.store.fetchall("SELECT rel_path, family_id, status FROM kg_versions WHERE library_id=?", (lid,))
+        events = (await svc.events(lid, 0, 5000))["events"]
+        lib2 = await svc.store.get_library(lid)
+        nfam = await svc.store.scalar("SELECT COUNT(*) FROM kg_families WHERE library_id=?", (lid,))
+        return old_fam, after, events, lib2, nfam
+    old_fam, after, events, lib2, nfam = run(go())
+    acid = {r["rel_path"]: r for r in after if "ACID" in r["rel_path"]}
+    assert len({r["family_id"] for r in acid.values()}) == 2
+    assert all(r["status"] == "Active" for r in acid.values())
+    assert sum(1 for r in after if "Leave" in r["rel_path"] and r["status"] == "Active") == 1
+    assert len({r["family_id"] for r in after}) == nfam == 3
+    splits = [e for e in events if e["action"] == "family_split"]
+    assert len(splits) == 1 and old_fam in json.dumps(splits[0]["data"])
+    assert json.loads(lib2["settings_json"])["lineage_version"] >= 2

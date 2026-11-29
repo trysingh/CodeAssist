@@ -29,6 +29,7 @@ class Section:
 class ParsedDoc:
     text: str = ""
     title: str = ""
+    title_source: str = "document"   # document | filename (PDF/HTML titles that look truncated fall back to the file name)
     sections: List[Section] = field(default_factory=list)
     meta: Dict[str, Any] = field(default_factory=dict)
     filetype: str = ""
@@ -370,4 +371,8 @@ def parse_file(path: str | Path) -> ParsedDoc:
         doc.status = "needs_ocr"
     if not doc.title:
         doc.title = p.stem
+        doc.title_source = "filename"
+    elif not doc.error:
+        from services.kg.titles import pick_title
+        doc.title, doc.title_source = pick_title(doc.title, p.name, ext)
     return doc

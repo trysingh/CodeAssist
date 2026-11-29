@@ -397,6 +397,16 @@ class EngineSettings(BaseSettings):
     kg_enable_llm: bool = Field(default=True, validation_alias=AliasChoices("ENGINE_KG_ENABLE_LLM", "KG_ENABLE_LLM"))
     kg_ocr_enabled: bool = Field(default=True, validation_alias=AliasChoices("ENGINE_KG_OCR_ENABLED", "KG_OCR_ENABLED"))   # vision-LLM OCR of images / scanned PDF pages
     kg_ocr_max_pdf_pages: int = Field(default=20, validation_alias=AliasChoices("ENGINE_KG_OCR_MAX_PDF_PAGES", "KG_OCR_MAX_PDF_PAGES"))
+    kg_rejected_as_related_to: bool = Field(default=True, validation_alias=AliasChoices("ENGINE_KG_REJECTED_AS_RELATED_TO", "KG_REJECTED_AS_RELATED_TO"))   # keep ontology-rejected relations as weighted RELATED_TO fallback edges
+    kg_refine_min_support: int = Field(default=5, validation_alias=AliasChoices("ENGINE_KG_REFINE_MIN_SUPPORT", "KG_REFINE_MIN_SUPPORT"))   # REFINE: rejections per pattern before the ontology is changed
+    kg_refine_min_docs: int = Field(default=3, validation_alias=AliasChoices("ENGINE_KG_REFINE_MIN_DOCS", "KG_REFINE_MIN_DOCS"))   # REFINE: distinct document families per pattern
+    kg_chat_mode: str = Field(default="unified", validation_alias=AliasChoices("ENGINE_KG_CHAT_MODE", "KG_CHAT_MODE"))   # home-page chat: unified (DEFAULT: a bound Knowledge Library supplies the context exactly as on /kg; repo retrieval only for named files) | auto (fuse KG blocks with repo retrieval) | off | only (KG context instead of repo vectors)
+    kg_llm_breaker_threshold: int = Field(default=5, validation_alias=AliasChoices("ENGINE_KG_LLM_BREAKER_THRESHOLD", "KG_LLM_BREAKER_THRESHOLD"))   # consecutive timeout/unavailable/other item failures that pause a run (quota/auth pause at once)
+    kg_llm_probe_interval_s: float = Field(default=300.0, validation_alias=AliasChoices("ENGINE_KG_LLM_PROBE_INTERVAL_S", "KG_LLM_PROBE_INTERVAL_S"))   # while paused: seconds between tiny health-probe prompts; success resumes with an incremental run
+    kg_max_chunks_per_doc_in_context: int = Field(default=2, validation_alias=AliasChoices("ENGINE_KG_MAX_CHUNKS_PER_DOC_IN_CONTEXT", "KG_MAX_CHUNKS_PER_DOC_IN_CONTEXT"))   # query / chat context: at most N chunks of one document version (0 = unlimited)
+    kg_anchor_min_score: float = Field(default=0.35, validation_alias=AliasChoices("ENGINE_KG_ANCHOR_MIN_SCORE", "KG_ANCHOR_MIN_SCORE"))   # query: entity anchors scoring below (match quality x specificity) are rejected
+    kg_vector_min_relevance: float = Field(default=0.0, validation_alias=AliasChoices("ENGINE_KG_VECTOR_MIN_RELEVANCE", "KG_VECTOR_MIN_RELEVANCE"))   # query: vector hits with relevance below this are dropped (0 = off)
+    kg_query_history_max: int = Field(default=200, validation_alias=AliasChoices("ENGINE_KG_QUERY_HISTORY_MAX", "KG_QUERY_HISTORY_MAX"))   # saved answers kept per library (Recent questions on /kg; 0 = unlimited)
 
     # ENGINE_IGNORE_DOTENV=1 (set by tests/conftest.py): do not read .env, so a developer's real keys / runner never leak into tests
     model_config = SettingsConfigDict(env_prefix="ENGINE_", env_file=None if os.getenv("ENGINE_IGNORE_DOTENV") else ".env",

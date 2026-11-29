@@ -43,6 +43,7 @@ class ObjectProperty(BaseModel):
     range: str = "Entity"
     characteristics: List[str] = Field(default_factory=list)
     inverse_of: Optional[str] = None
+    parent_property: Optional[str] = None      # sub-property of (set by the REFINE stage; relations of a sub-property satisfy its parent)
     support: int = 0
     source: Literal["core", "induced", "manual"] = "induced"
     deprecated: bool = False

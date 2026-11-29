@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from services.kg.config import KGSettings, utc_now
 
-STAGES = ["SCAN", "PARSE", "LINEAGE", "CHUNK", "INDEX", "ONTOLOGY", "EXTRACT", "GRAPH_SYNC"]
+STAGES = ["SCAN", "PARSE", "LINEAGE", "CHUNK", "INDEX", "ONTOLOGY", "EXTRACT", "REFINE", "GRAPH_SYNC"]
 ALPHA = 0.3
 DEFAULTS = {"text_bps": 2_000_000, "pdf_s_per_50kb": 1.5, "ocr_s": 12.0, "embed_s_per_chunk": 0.15, "llm_s": 6.0, "scan_s_per_file": 0.002,
             "lineage_s_per_version": 0.01, "chunk_s_per_version": 0.02}
@@ -179,7 +179,7 @@ async def estimate(store: Any, library_id: str, llm: Any, cfg: KGSettings, meter
         if mi is not None and per_item_override is None:
             eta, basis = pending * mi, "measured"
         elif per_item_override is not None:
-            eta, basis = pending * per_item_override, llm_basis if stage in ("PARSE_OCR", "ONTOLOGY", "EXTRACT") else "measured"
+            eta, basis = pending * per_item_override, llm_basis if stage in ("PARSE_OCR", "ONTOLOGY", "EXTRACT", "REFINE") else "measured"
         else:
             eta, basis = secs_default, "default"
         stages.append({"stage": stage, "pending_items": int(pending), "rate": round((1 / mi) if mi else (pending / eta if eta else 0), 4),
@@ -211,12 +211,15 @@ async def estimate(store: Any, library_id: str, llm: Any, cfg: KGSettings, meter
         ex_chunks = (active_pending_extract * cfg.extract_max_chunks_per_doc if active_pending_extract and not pend_n else
                      (active_pending_extract + pend_n) * min(cfg.extract_max_chunks_per_doc, 6))
     add("EXTRACT", math.ceil(ex_chunks / 5), 0.0, per_item_override=llm_s / conc)
+    refine_pending = await store.scalar("SELECT COUNT(*) FROM kg_rejections WHERE library_id=? AND status IN ('pending','fallback')", (library_id,))
+    refine_calls = math.ceil(min(refine_pending, 40) / 8) if (refine_pending and llm_ok) else 0   # patterns are batched ~8 per LLM call
+    add("REFINE", refine_calls, 0.0, per_item_override=llm_s / conc)
     if cfg.neo4j_enabled:
         add("GRAPH_SYNC", est_chunks + n_known, (est_chunks + n_known) * 0.002)
     main = [s for s in stages if not s.get("sub")]
     sub_total = sum(s["eta_s"] for s in stages if s.get("sub"))
     total = sum(s["eta_s"] for s in main) + sub_total
-    ready_stages = {"SCAN", "PARSE", "LINEAGE", "CHUNK", "INDEX", "ONTOLOGY", "EXTRACT"}
+    ready_stages = {"SCAN", "PARSE", "LINEAGE", "CHUNK", "INDEX", "ONTOLOGY", "EXTRACT", "REFINE"}
     ready_eta = sum(s["eta_s"] for s in main if s["stage"] in ready_stages) + sub_total
     return {"library_id": library_id, "stages": stages, "total_eta_s": round(total, 1), "ready_for_inference_eta_s": round(ready_eta, 1),
             "llm_latency_s": round(llm_s, 2), "llm_basis": llm_basis, "max_llm_concurrency": conc, "cpu_count": os.cpu_count(), "free_ram_mb": _free_ram_mb(),

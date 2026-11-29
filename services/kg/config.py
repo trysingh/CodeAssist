@@ -46,6 +46,16 @@ class KGSettings(BaseModel):
     enable_llm: bool = _f("enable_llm")
     ocr_enabled: bool = _f("ocr_enabled")                         # vision-LLM OCR of images / scanned PDF pages
     ocr_max_pdf_pages: int = _f("ocr_max_pdf_pages")
+    rejected_as_related_to: bool = _f("rejected_as_related_to")   # rejected relations are kept as RELATED_TO fallback edges
+    refine_min_support: int = _f("refine_min_support")
+    refine_min_docs: int = _f("refine_min_docs")
+    llm_breaker_threshold: int = _f("llm_breaker_threshold")      # consecutive timeout/unavailable/other item failures that pause a run
+    llm_probe_interval_s: float = _f("llm_probe_interval_s")      # seconds between health probes while paused
+    max_chunks_per_doc_in_context: int = _f("max_chunks_per_doc_in_context")   # diversity cap in the fused context (0 = off)
+    anchor_min_score: float = _f("anchor_min_score")              # entity anchors below match quality x specificity are rejected
+    vector_min_relevance: float = _f("vector_min_relevance")      # vector hits below this relevance are dropped (0 = off)
+    query_history_max: int = _f("query_history_max")              # saved answers kept per library (0 = unlimited)
+    chat_mode: str = _f("chat_mode")                              # home-page chat: auto | off | only (see services/kg/bridge.py)
 
     @property
     def db_path(self) -> Path:

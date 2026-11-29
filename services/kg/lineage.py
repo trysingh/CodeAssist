@@ -77,6 +77,8 @@ class VersionSignal:
     version_label: str = ""
     effective_date: Optional[str] = None
     published_date: Optional[str] = None
+    effective_source: str = ""        # document | filename (set with effective_date)
+    published_source: str = ""        # document | published (metadata) | filename (set with published_date)
     status_hint: str = ""             # "", "Draft", "Deprecated"
     supersedes: str = ""
 
@@ -158,14 +160,17 @@ def extract_version_signals(filename: str, text: str, meta: Optional[Dict[str, A
     m = _EFFECTIVE_RE.search(head)
     if m:
         sig.effective_date = parse_date(m.group(1))
+        sig.effective_source = "document" if sig.effective_date else ""
     m = _PUBLISHED_RE.search(head)
     if m:
         sig.published_date = parse_date(m.group(1))
+        sig.published_source = "document" if sig.published_date else ""
     if not sig.published_date:
         for key in ("date", "modified", "last-modified", "article:modified_time", "dcterms.modified", "created", "article:published_time"):
             if meta.get(key):
                 sig.published_date = parse_date(str(meta[key])[:30]) or sig.published_date
                 if sig.published_date:
+                    sig.published_source = "published"
                     break
     if not sig.published_date and not sig.effective_date:
         for pat in _DATE_PATTERNS[:3] + _DATE_PATTERNS[3:]:
@@ -173,6 +178,7 @@ def extract_version_signals(filename: str, text: str, meta: Optional[Dict[str, A
             if m:
                 sig.published_date = parse_date(m.group(0).replace("_", "-"))
                 if sig.published_date:
+                    sig.published_source = "filename"
                     break
 
     if re.search(r"\bdraft\b", stem, re.I) or re.search(r"\bDRAFT\b", head[:600]) or str(meta.get("status", "")).lower() == "draft":
@@ -244,16 +250,38 @@ class _UF:
             self.p[max(ra, rb)] = min(ra, rb)
 
 
+LINEAGE_VERSION = 2   # bump when family grouping rules change; older libraries are re-grouped once on their next run
+
+
+def split_numbers(title: str) -> Tuple[str, Tuple[str, ...]]:
+    """('2 1 acid properties') -> ('acid properties', ('2', '1')): numbers are identity (section numbers), not versions."""
+    toks = (title or "").split()
+    nums = tuple(t for t in toks if t.isdigit())
+    return " ".join(t for t in toks if not t.isdigit()), nums
+
+
+def _titles_match(a: str, b: str, threshold: float) -> bool:
+    """Same numeric token sequence AND fuzzy text-part similarity >= threshold."""
+    if a == b:
+        return True
+    ta, na = split_numbers(a)
+    tb, nb = split_numbers(b)
+    return na == nb and difflib.SequenceMatcher(None, ta, tb).ratio() >= threshold
+
+
 def assign_families(docs: Sequence[Dict[str, Any]], title_threshold: float = 0.85, dup_threshold: float = 0.80, salt: str = "") -> Dict[str, str]:
     """Group documents into families.
 
     Each doc: {doc_id, normalized_title, dir, minhash (list|None), family_id (existing or None), mtime}.
-    Same family when (title similarity >= title_threshold AND (same directory OR same title)) OR estimated Jaccard >= dup_threshold.
-    Existing family ids are kept (stable across runs); new docs join an existing family or get sha1(earliest title + dir).
+    Same family when
+      * normalised titles are identical (any directory), or
+      * same directory, identical numeric token sequences and text-part similarity >= title_threshold against the cluster *leader*
+        (leader clustering over sorted titles; no transitive chaining), or
+      * estimated Jaccard >= dup_threshold (>= max(dup_threshold, 0.95) when both titles carry different numeric sequences).
+    Existing family ids (when given) are kept; new groups get sha1(earliest title + dir).
     """
     by_id = {d["doc_id"]: d for d in docs}
     uf = _UF(by_id)
-    # existing families first, so known members stay together
     first_of: Dict[str, str] = {}
     for d in docs:
         fam = d.get("family_id")
@@ -273,11 +301,13 @@ def assign_families(docs: Sequence[Dict[str, Any]], title_threshold: float = 0.8
         for other in ids[1:]:
             uf.union(ids[0], other)
     for ids in by_dir.values():
-        titles = sorted({by_id[i]["normalized_title"] for i in ids})
-        for ai in range(len(titles)):
-            for bi in range(ai + 1, len(titles)):
-                if difflib.SequenceMatcher(None, titles[ai], titles[bi]).ratio() >= title_threshold:
-                    uf.union(by_title[titles[ai]][0], by_title[titles[bi]][0])
+        leaders: List[str] = []
+        for t in sorted({by_id[i]["normalized_title"] for i in ids}):
+            lead = next((ld for ld in leaders if _titles_match(t, ld, title_threshold)), None)
+            if lead is None:
+                leaders.append(t)
+            else:
+                uf.union(by_title[lead][0], by_title[t][0])
     # near-duplicates through LSH banding (16 bands x 4 rows) then an exact estimate check
     buckets: Dict[Tuple[int, Tuple[int, ...]], List[str]] = {}
     for d in docs:
@@ -294,7 +324,10 @@ def assign_families(docs: Sequence[Dict[str, Any]], title_threshold: float = 0.8
                 if pair in seen or uf.find(ids[i]) == uf.find(ids[j]):
                     continue
                 seen.add(pair)
-                if jaccard_est(by_id[ids[i]]["minhash"], by_id[ids[j]]["minhash"]) >= dup_threshold:
+                na = split_numbers(by_id[ids[i]].get("normalized_title") or "")[1]
+                nb = split_numbers(by_id[ids[j]].get("normalized_title") or "")[1]
+                need = max(dup_threshold, 0.95) if (na and nb and na != nb) else dup_threshold
+                if jaccard_est(by_id[ids[i]]["minhash"], by_id[ids[j]]["minhash"]) >= need:
                     uf.union(ids[i], ids[j])
     comps: Dict[str, List[str]] = {}
     for doc_id in by_id:
@@ -310,6 +343,54 @@ def assign_families(docs: Sequence[Dict[str, Any]], title_threshold: float = 0.8
         for m in members:
             out[m] = fam
     return out
+
+
+def remap_families(new_of: Dict[str, str], old_of: Dict[str, Optional[str]], salt: str = "") -> Tuple[Dict[str, str], List[Dict[str, Any]]]:
+    """Re-group repair: map freshly computed clusters onto old family ids where a cluster is a majority of an old family.
+
+    new_of: doc -> freshly minted cluster id; old_of: doc -> stored family id (or None).
+    Returns (doc -> final family id, splits [{old, new: [ids], counts: {id: n}}]).
+    """
+    members: Dict[str, List[str]] = {}
+    for doc, c in new_of.items():
+        members.setdefault(c, []).append(doc)
+    old_size: Dict[str, int] = {}
+    for doc, o in old_of.items():
+        if o:
+            old_size[o] = old_size.get(o, 0) + 1
+    overlaps: Dict[Tuple[str, str], int] = {}
+    for doc, c in new_of.items():
+        o = old_of.get(doc)
+        if o:
+            overlaps[(c, o)] = overlaps.get((c, o), 0) + 1
+    final: Dict[str, str] = {}
+    used_old: set = set()
+    for (c, o), n in sorted(overlaps.items(), key=lambda kv: (-kv[1], kv[0][1], kv[0][0])):
+        if c in final or o in used_old or n * 2 <= old_size[o]:
+            continue
+        final[c] = o
+        used_old.add(o)
+    taken = set(used_old)
+    for c in sorted(members):
+        if c in final:
+            continue
+        cand = c
+        k = 0
+        while cand in taken or cand in old_size:
+            k += 1
+            cand = "fam_" + stable_id(salt, c, "split", str(k))
+        final[c] = cand
+        taken.add(cand)
+    splits: List[Dict[str, Any]] = []
+    by_old: Dict[str, Dict[str, int]] = {}
+    for doc, o in old_of.items():
+        if o:
+            f = final[new_of[doc]]
+            by_old.setdefault(o, {})[f] = by_old.setdefault(o, {}).get(f, 0) + 1
+    for o, cnt in sorted(by_old.items()):
+        if len(cnt) > 1:
+            splits.append({"old": o, "new": sorted(cnt), "counts": dict(sorted(cnt.items()))})
+    return {doc: final[c] for doc, c in new_of.items()}, splits
 
 
 # ------------------------------------------------------------------ ordering and status
@@ -403,3 +484,25 @@ def resolve_family(members: List[Dict[str, Any]], now: str = "") -> Dict[str, Di
 
 def to_json(obj: Any) -> str:
     return json.dumps(obj, separators=(",", ":"))
+
+
+def effective_source_of(effective_date: Optional[str], published_date: Optional[str], effective_src: str = "", published_src: str = "") -> str:
+    """Where a version's effective_from really comes from: document | filename | published | ingested (the fallback)."""
+    if effective_date:
+        return effective_src or "document"
+    if published_date:
+        return published_src if published_src in ("document", "filename", "published") else "published"
+    return "ingested"
+
+
+def effective_label(source: Optional[str], eff_from: Optional[str], eff_to: Optional[str] = None) -> str:
+    """Honest date label: 'effective <from>-<to|present>' only for document / filename dates; otherwise says the date is not the document's."""
+    d = (eff_from or "?")[:10] if eff_from else "?"
+    src = source or "document"
+    if src in ("document", "filename"):
+        return f"effective {d}\u2013{eff_to or 'present'}"
+    if src == "published":
+        return f"published {d}"
+    if src == "mtime":
+        return f"undated \u00b7 file date {d}"
+    return f"undated \u00b7 ingested {d}"

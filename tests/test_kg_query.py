@@ -62,7 +62,7 @@ def test_diff_route(lib):
     assert res["route"]["kind"] == "diff"
     changes = res["diff"]["changes"]
     assert any(c["change"] == "modified" and "Notice" in c["heading"] for c in changes)
-    assert {c["version"] for c in res["citations"]} == {"1.0", "2.0"} and "notice period changed" in res["answer"]
+    assert {c["version"] for c in res["citations"]} == {"1.0", "2.0"} and any("notice period changed" in p for p in svc.llm.prompts if p.startswith("TASK: ANSWER"))      # the diff summary is the context of the (shared) answer step
 
 
 def test_history_includes_superseded(lib):
@@ -82,5 +82,6 @@ def test_extractive_answer_without_llm(lib):
 def test_graph_anchoring_finds_entity_chunks(lib):
     svc, lid = lib
     res = run(svc.query(lid, "Who is the HR Manager and what do they approve?"))
-    assert any("HR Manager" in g for g in res["trace"]["graph"])
-    assert "Role" in res["trace"]["ontology_classes"] or res["trace"]["graph"]
+    assert any(a["name"] == "HR Manager" and a["match"] == "exact" for a in res["trace"]["anchors"])
+    assert all({"chunk_id", "doc", "version_label", "heading", "rank"} <= set(g) for g in res["trace"]["graph"]) and res["trace"]["graph"]
+    assert any(c["class"] == "Role" for c in res["trace"]["ontology_classes"]) or res["trace"]["graph"]

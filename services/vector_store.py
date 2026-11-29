@@ -84,6 +84,18 @@ class VectorStoreService:
         vectorstore = self._get_vectorstore(repo_id)
         return vectorstore.similarity_search(query, k=k)
 
+    def similarity_search_with_score(self, repo_id: str, query: str, k: int = 4) -> List[tuple]:
+        """[(Document, relevance)] best first; relevance in [0, 1] (higher = more similar), or None when the store cannot score."""
+        vectorstore = self._get_vectorstore(repo_id)
+        try:
+            return [(d, max(0.0, min(1.0, float(s)))) for d, s in vectorstore.similarity_search_with_relevance_scores(query, k=k)]
+        except Exception:
+            pass
+        try:
+            return [(d, 1.0 / (1.0 + max(0.0, float(dist)))) for d, dist in vectorstore.similarity_search_with_score(query, k=k)]
+        except Exception:
+            return [(d, None) for d in vectorstore.similarity_search(query, k=k)]
+
     def delete_chunks_by_file(self, repo_id: str, file_path: str) -> None:
         """Removes all existing vector chunks associated with a specific file path to prevent duplicates."""
         try:

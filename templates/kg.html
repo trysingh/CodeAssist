@@ -14,8 +14,6 @@ a{color:var(--q)}h1,h2,h3,p{margin:0}
 :focus-visible{outline:3px solid var(--focus);outline-offset:2px}
 header{display:flex;align-items:center;gap:1rem;padding:.8rem 1.2rem;border-bottom:2px solid var(--line);background:var(--soft);position:sticky;top:0;z-index:5}
 header h1{font-size:1.15rem}header .sp{flex:1}
-.wrap{display:grid;grid-template-columns:300px minmax(0,1fr);gap:1rem;padding:1rem;max-width:1500px;margin:0 auto}
-@media(max-width:900px){.wrap{grid-template-columns:1fr}}
 .card{background:var(--bg);border:2px solid var(--line);border-radius:14px;padding:.9rem 1rem;margin-bottom:1rem}
 .card h2{font-size:1rem;margin-bottom:.6rem;display:flex;align-items:center;gap:.5rem}
 .muted{color:var(--muted)}.small{font-size:.82rem}.mono{font-family:var(--mono)}
@@ -32,10 +30,11 @@ label{display:block;font-size:.8rem;color:var(--muted);margin:.5rem 0 .2rem}
 .chip.RUNNING{border-color:var(--q);color:var(--q)}.chip.Duplicate{border-style:dashed}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:.5rem}
 .stat{background:var(--soft);border:1.5px solid var(--line);border-radius:10px;padding:.4rem .6rem}.stat b{display:block;font-size:1.25rem}
-.stages{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:.4rem}
-@media(max-width:1100px){.stages{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.stages{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:.4rem}
+@media(max-width:1100px){.stages{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .stage{background:var(--soft);border:2px solid var(--line);border-radius:10px;padding:.4rem .5rem;min-height:92px}
-.stage.RUNNING{border-color:var(--q)}.stage.COMPLETED{border-color:var(--ok)}.stage.FAILED{border-color:var(--bad)}
+.stage.PAUSED{border-color:var(--warn);background:#2a2208}.chip.PAUSED{border-color:var(--warn);color:var(--warn)}.pausebox{border:2px solid var(--warn);border-radius:10px;padding:.4rem .7rem;margin:.5rem 0;color:var(--warn);font-size:.85rem}
+table.tr{font-size:.78rem;margin:.3rem 0}table.tr td,table.tr th{padding:.15rem .35rem}.stage.RUNNING{border-color:var(--q)}.stage.COMPLETED{border-color:var(--ok)}.stage.FAILED{border-color:var(--bad)}
 .stage b{font-size:.78rem;letter-spacing:.03em}.bar{height:6px;background:var(--line);border-radius:4px;margin:.35rem 0;overflow:hidden}.bar i{display:block;height:100%;background:var(--q)}
 .stage .sub{font-size:.7rem;color:var(--muted);margin-top:.25rem;border-top:1px dashed var(--line);padding-top:.2rem}
 #log{height:240px;overflow:auto;background:var(--soft);border:2px solid var(--line);border-radius:10px;padding:.4rem .6rem;font-family:var(--mono);font-size:.78rem}
@@ -46,74 +45,255 @@ ul.tree{list-style:none;margin:0;padding-left:1.1rem}ul.tree.root{padding-left:0
 .ans{white-space:pre-wrap;background:var(--soft);border:2px solid var(--line);border-radius:10px;padding:.6rem .8rem;margin:.6rem 0}
 details summary{cursor:pointer;color:var(--q)}pre{background:var(--soft);border:1.5px solid var(--line);border-radius:8px;padding:.5rem;overflow:auto;font-size:.75rem;max-height:260px}
 .badge-ready{font-weight:800}
+.chip.review{border-color:var(--bad);color:var(--bad)}.chip.pending,.chip.fallback{border-color:var(--warn);color:var(--warn)}.chip.applied{border-color:var(--ok);color:var(--ok)}.chip.dismissed{border-style:dashed}
+
+/* ---- layout v2: top bar + tabs ---- */
+header{flex-wrap:wrap;gap:.6rem 1rem}
+header .libpick{display:flex;align-items:center;gap:.4rem;min-width:220px;flex:0 1 340px}header .libpick select{width:100%}
+.cap{display:inline-flex;align-items:center;gap:.4rem;border:2px solid var(--line);border-radius:999px;padding:.12rem .7rem;font-size:.8rem;font-weight:700;background:var(--soft)}
+.cap.full,.cap.graph{border-color:var(--ok);color:var(--ok)}.cap.semantic{border-color:var(--q);color:var(--q)}.cap.lexical{border-color:var(--warn);color:var(--warn)}.cap.none{border-color:var(--c);color:var(--c)}
+.cap small{font-weight:500;color:var(--muted)}
+.banner{border:2px solid var(--warn);background:#2a2208;color:var(--warn);padding:.45rem 1.2rem;font-size:.85rem}
+.tabs{display:flex;gap:.3rem;padding:.6rem 1.2rem 0;max-width:1500px;margin:0 auto;border-bottom:2px solid var(--line)}
+.tab{background:transparent;border:2px solid transparent;border-bottom:none;border-radius:10px 10px 0 0;padding:.5rem 1.1rem;cursor:pointer;font-weight:700;color:var(--muted);margin-bottom:-2px}
+.tab[aria-selected=true]{background:var(--bg);border-color:var(--line);color:var(--fg);border-bottom:2px solid var(--bg)}
+.tab small{font-weight:500;margin-left:.3rem}
+.panel{max-width:1500px;margin:0 auto;padding:1rem}.panel[hidden]{display:none}
+.two{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:1rem}@media(max-width:1000px){.two{grid-template-columns:1fr}}
+.build{display:grid;grid-template-columns:320px minmax(0,1fr);gap:1rem}@media(max-width:1000px){.build{grid-template-columns:1fr}}
+textarea#qText{min-height:92px;font-size:1.05rem;resize:vertical}
+.ask-card{border-color:var(--q)}
+.md{line-height:1.55;overflow-wrap:anywhere}
+/* Markup produced by the shared Render (static/js/render.js); its Tailwind classes are not loaded here, so it is styled by structure */
+.md h2,.md h3,.md h4,.md h5,.md h6{margin:.9rem 0 .3rem;font-size:1rem;font-weight:700;line-height:1.3}.md h2{font-size:1.15rem}
+.md .h-2{height:.5rem}
+.md strong{color:#fff;font-weight:700}.md em{font-style:italic}
+.md a:not(.cite){color:var(--q);text-decoration:none}.md a:not(.cite):hover{text-decoration:underline}
+.md code{font-family:var(--mono);background:var(--soft);color:#6fe3c1;border:1px solid var(--line);border-radius:5px;padding:.05rem .35rem;font-size:.82em}
+.md hr{border:0;border-top:1.5px solid var(--line);margin:.8rem 0}
+.md div.flex{display:flex;align-items:flex-start;gap:.5rem;margin:.3rem 0;padding-left:.5rem}.md div.flex>span{color:var(--q);font-weight:700;flex:0 0 auto}
+.md div.flex>span.font-mono{font-family:var(--mono);font-size:.8rem}.md div.flex>div{flex:1 1 auto;min-width:0}
+.md .overflow-x-auto{overflow-x:auto;margin:.6rem 0}.md .overflow-x-auto table{width:100%;border-collapse:collapse;font-size:.8rem;border:1.5px solid var(--line)}
+.md .overflow-x-auto th,.md .overflow-x-auto td{padding:.35rem .5rem;border:1px solid var(--line);text-align:left;vertical-align:top}.md .overflow-x-auto thead tr{background:var(--soft)}.md .overflow-x-auto th{font-weight:700}
+.md .codeblock{margin:.7rem 0;border:1.5px solid var(--line);border-radius:10px;background:var(--soft);overflow:hidden}
+.md .codeblock>div{display:flex;align-items:center;justify-content:space-between;padding:.25rem .7rem;background:#0e1626;border-bottom:1.5px solid var(--line);font:.72rem var(--mono);color:var(--muted)}
+.md .codeblock button[data-copy]{background:transparent;border:1px solid var(--line);border-radius:6px;color:var(--muted);cursor:pointer;font:inherit;padding:.05rem .5rem}.md .codeblock button[data-copy]:hover{color:var(--fg);border-color:var(--q)}
+.md .codeblock pre{margin:0;border:0;border-radius:0;max-height:none;padding:.7rem .8rem;font-size:.78rem;background:none}.md .codeblock pre code{border:0;background:none;padding:0;color:var(--fg);font-size:inherit}
+.md details.delivery-notes{margin:.9rem 0;border:1.5px solid var(--warn);border-radius:10px;background:#1b1706;padding:.4rem .8rem}.md details.delivery-notes>summary{color:var(--warn);font-weight:700}
+.md .delivery-notes-body{margin-top:.3rem}
+a.cite{font-weight:700;text-decoration:none;border:1.5px solid var(--q);border-radius:6px;padding:0 .25rem;font-size:.85em}
+a.cite:hover{background:var(--q);color:#021019}
+tr.flash td{background:#14324a;transition:background 1s}
+.fp{font-family:var(--mono);font-size:.78rem;border:1.5px dashed var(--c);border-radius:6px;padding:0 .4rem;color:var(--muted)}
+.hist button{display:block;width:100%;text-align:left;background:var(--soft);border:1.5px solid var(--line);border-radius:8px;padding:.35rem .5rem;margin-bottom:.3rem;cursor:pointer;font-size:.82rem}
+.hist button:hover,.hist button.sel{border-color:var(--q)}
+.hist .hq{display:block;overflow-wrap:anywhere}.hist .hm{display:flex;flex-wrap:wrap;gap:.2rem .5rem;align-items:center;font-size:.72rem;color:var(--muted);margin-top:.15rem}
+.hist .ob{border:1.2px solid var(--c);border-radius:999px;padding:0 .4rem;font-weight:700}.hist .ob.chat{border-color:var(--q);color:var(--q)}
+.sdot{display:inline-block;width:.6rem;height:.6rem;border-radius:50%;background:var(--warn)}
+.saved{border:2px solid var(--q);background:#0d1b2e;border-radius:10px;padding:.45rem .7rem;margin:.2rem 0 .6rem;font-size:.85rem}
+.saved.stale{border-color:var(--warn)}.saved .stl{color:var(--warn);margin-top:.25rem}.saved .row{margin-top:.35rem}
+details.how{border:2px solid var(--line);border-radius:12px;padding:.5rem .8rem;margin-top:.8rem;background:var(--soft)}
+details.how>summary{display:flex;flex-wrap:wrap;gap:.3rem .8rem;align-items:center;font-weight:700}
+.sr{position:absolute;left:-9999px}
+.hint{font-size:.78rem;color:var(--muted)}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:.5rem}
 </style>
 </head>
 <body>
-<header><h1>Knowledge Library</h1><span class="muted small">ontology-first GraphRAG</span><span class="sp"></span><a href="/">Back to CodeAssist</a></header>
-<div class="wrap">
-<aside>
- <div class="card"><h2>Add library</h2>
-  <form id="addForm">
-   <label for="fName">Name</label><input type="text" id="fName" placeholder="HR policies">
-   <label for="fPath">Folder path (on the server)</label><input type="text" id="fPath" placeholder="/data/policies or C:\docs\policies" required>
-   <label><input type="checkbox" id="fWatch" checked style="width:auto"> watch for changes</label>
-   <label><input type="checkbox" id="fRun" checked style="width:auto"> start ingestion now</label>
-   <div class="row" style="margin-top:.6rem"><button class="btn pri" type="submit">Add</button><span id="addMsg" class="small bad"></span></div>
-  </form>
+<header>
+ <h1>Knowledge Library</h1>
+ <div class="libpick"><label for="libSel" class="sr">Library</label><select id="libSel" aria-label="Library"><option value="">loading...</option></select></div>
+ <span id="cap" class="cap none" title="Inference capability of this library" aria-live="polite">no library</span>
+ <span class="sp"></span>
+ <a href="/">Back to CodeAssist</a>
+</header>
+<div id="pauseTop" class="banner" role="alert" hidden></div>
+<div class="tabs" role="tablist" aria-label="Knowledge Library sections">
+ <button class="tab" role="tab" id="tab-ask" aria-controls="p-ask" aria-selected="true" data-tab="ask">Ask <small>questions &amp; answers</small></button>
+ <button class="tab" role="tab" id="tab-build" aria-controls="p-build" aria-selected="false" tabindex="-1" data-tab="build">Build <small>ingest &amp; pipeline</small></button>
+ <button class="tab" role="tab" id="tab-library" aria-controls="p-library" aria-selected="false" tabindex="-1" data-tab="library">Library <small>families, ontology, rejections</small></button>
+</div>
+
+<section class="panel" id="p-ask" role="tabpanel" aria-labelledby="tab-ask">
+ <div id="askEmpty" class="card" hidden>This library has no indexed content yet. Open the <a href="#build" data-goto="build">Build</a> tab to ingest it.</div>
+ <div class="two" id="askWrap">
+  <div>
+   <form id="qForm" class="card ask-card" aria-label="Ask a question">
+    <label for="qText" class="sr">Question</label>
+    <textarea id="qText" placeholder="Ask about this library, e.g. How many days of annual leave? / What changed between v1 and v2?   (Enter to send, Shift+Enter for a new line)" required maxlength="4000"></textarea>
+    <div class="row" style="margin-top:.5rem">
+     <button class="btn pri" type="submit" id="qGo">Ask</button>
+     <label class="small" for="qAsOf" style="margin:0">as of</label><input type="date" id="qAsOf" style="width:auto">
+     <label class="small sr" for="runnerSel">Runner</label><select id="runnerSel" style="width:auto;max-width:200px" title="Runner (shared with the home page)"></select>
+     <label class="small sr" for="modelSel">Model</label><select id="modelSel" style="width:auto;max-width:230px" title="Reasoning model (shared with the home page)"></select>
+     <span class="grow"></span>
+     <button class="btn sm" type="button" id="bChat" title="Open the home chat on this library with this question">Open in chat</button>
+    </div>
+    <div class="hint" id="qHint">Runner and model are the same choice as on the home page.</div>
+   </form>
+   <div class="card" id="ansCard" hidden aria-live="polite" aria-busy="false">
+    <h2>Answer <span id="fp" class="fp" title="sha1 of the context sent to the model (first 8). Same value on the home chat = same context."></span><span id="modelUsed" class="small muted"></span></h2>
+    <div id="saved" class="saved" hidden></div>
+    <div id="ans" class="md"></div>
+    <div class="small muted" id="routeLine" style="margin-top:.5rem"></div>
+    <h3 class="small muted" style="margin-top:.8rem">Citations</h3>
+    <div style="overflow:auto"><table id="cits"></table></div>
+    <details class="how" id="how"><summary><span>How this answer was built</span><span class="small muted" id="howLine"></span></summary><div id="howBody"></div></details>
+   </div>
+  </div>
+  <aside><div class="card"><h2>Recent questions</h2><div id="hist" class="hist small muted">none yet</div></div></aside>
  </div>
- <div class="card"><h2>Libraries</h2><div id="libs" class="muted small">loading...</div></div>
-</aside>
-<main id="main" hidden>
- <div class="card"><h2><span id="libName">-</span> <span id="readyChip" class="chip">not ready</span></h2>
-  <div class="small muted mono" id="libPath"></div>
-  <div class="grid" id="counts" style="margin:.7rem 0"></div>
-  <div class="row"><span class="small muted" id="ontoLine"></span><span class="grow"></span>
-   <button class="btn sm" id="bInc">Run (incremental)</button><button class="btn sm" id="bFull">Full rebuild</button><button class="btn sm" id="bCancel">Cancel</button><button class="btn sm" id="bNeo">Sync Neo4j</button></div>
-  <div class="small muted" id="neoMsg"></div>
+</section>
+
+<section class="panel" id="p-build" role="tabpanel" aria-labelledby="tab-build" hidden>
+ <p class="small muted" style="margin-bottom:.7rem">One-time and background work: add a folder, run the ingestion pipeline, watch its progress. Nothing here is needed to ask questions once the library is ready.</p>
+ <div class="build">
+  <div>
+   <div class="card"><h2>Add library</h2>
+    <form id="addForm">
+     <label for="fName">Name</label><input type="text" id="fName" placeholder="HR policies">
+     <label for="fPath">Folder path (on the server)</label><input type="text" id="fPath" placeholder="/data/policies or C:\docs\policies" required>
+     <label><input type="checkbox" id="fWatch" checked style="width:auto"> watch for changes</label>
+     <label><input type="checkbox" id="fRun" checked style="width:auto"> start ingestion now</label>
+     <div class="row" style="margin-top:.6rem"><button class="btn pri" type="submit">Add</button><span id="addMsg" class="small bad" role="status"></span></div>
+    </form>
+   </div>
+   <div class="card"><h2>Stats</h2><div class="stats" id="counts"></div></div>
+  </div>
+  <div id="buildMain" hidden>
+   <div class="card"><h2><span id="libName">-</span> <span id="readyChip" class="chip">not ready</span></h2>
+    <div class="small muted mono" id="libPath"></div>
+    <div class="row" style="margin-top:.6rem"><span class="small muted" id="ontoLine"></span><span class="grow"></span>
+     <button class="btn sm" id="bInc">Run (incremental)</button><button class="btn sm" id="bFull">Full rebuild</button><button class="btn sm" id="bCancel">Cancel</button>
+     <button class="btn sm" id="bRefine" title="Apply frequent ontology rejections to the ontology">Refine</button><button class="btn sm" id="bNeo">Sync Neo4j</button></div>
+    <div class="small muted" id="neoMsg" role="status"></div><div class="small muted" id="refineMsg" role="status"></div>
+   </div>
+   <div class="card"><h2>Pipeline <span class="small muted" id="etaLine"></span></h2><div id="pauseBox" class="pausebox" hidden role="alert"></div><div class="stages" id="stages"></div></div>
+   <div class="card"><h2>Live events</h2>
+    <div class="row" style="margin-bottom:.4rem"><label class="small" for="lvl" style="margin:0">level</label>
+     <select id="lvl" style="width:auto"><option value="">all</option><option>info</option><option>warn</option><option>error</option></select>
+     <span class="small muted">polls every 2 s, times in your local time zone</span></div>
+    <div id="log" role="log" aria-live="polite" tabindex="0" aria-label="Pipeline events"></div></div>
+  </div>
  </div>
- <div class="card"><h2>Pipeline <span class="small muted" id="etaLine"></span></h2><div class="stages" id="stages"></div></div>
- <div class="card"><h2>Live events</h2>
-  <div class="row" style="margin-bottom:.4rem"><label class="small" for="lvl" style="margin:0">level</label>
-   <select id="lvl" style="width:auto"><option value="">all</option><option>info</option><option>warn</option><option>error</option></select>
-   <span class="small muted">polls every 2 s</span></div>
-  <div id="log" role="log" aria-live="polite"></div></div>
+</section>
+
+<section class="panel" id="p-library" role="tabpanel" aria-labelledby="tab-library" hidden>
+ <p class="small muted" style="margin-bottom:.7rem">Curation, done occasionally: how documents are grouped into families and versions, the induced ontology, and the extractions it rejected.</p>
+ <div class="card"><h2>Document families &amp; versions <span class="small muted" id="famMsg" role="status"></span></h2>
+  <h3 class="small muted">Suggested merges (never applied automatically)</h3>
+  <div style="max-height:220px;overflow:auto"><table id="famSug"></table></div>
+  <div style="overflow:auto;margin-top:.6rem"><table id="fams"></table></div></div>
  <div class="card"><h2>Ontology</h2>
   <div class="row small" id="dl" style="margin-bottom:.5rem"></div>
   <div class="row" style="align-items:flex-start;gap:1.2rem">
    <div style="flex:1 1 280px"><h3 class="small muted">Class tree (support)</h3><div id="tree" class="small"></div></div>
    <div style="flex:2 1 380px"><h3 class="small muted">Properties</h3><div style="max-height:300px;overflow:auto"><table id="props"></table></div></div></div>
   <div class="small muted" id="ontoVersions" style="margin-top:.5rem"></div>
+  <h3 class="small muted" style="margin-top:.6rem">Entity classes <span id="classShare"></span></h3>
+  <div style="max-height:220px;overflow:auto"><table id="classCounts"></table></div>
  </div>
- <div class="card"><h2>Document families &amp; versions</h2><div style="overflow:auto"><table id="fams"></table></div></div>
- <div class="card"><h2>Ask</h2>
-  <form id="qForm"><div class="row"><input type="text" id="qText" class="grow" placeholder="e.g. How many days of annual leave? / What changed between v1 and v2?" required>
-   <label class="small" for="qAsOf" style="margin:0">as of</label><input type="date" id="qAsOf" style="width:auto"><button class="btn pri" type="submit">Ask</button></div></form>
-  <div id="qOut"></div>
+ <div class="card"><h2>Rejections &amp; refinements <span class="small muted" id="rejLine"></span></h2>
+  <div class="small muted" style="margin-bottom:.5rem">Extractions the ontology rejected are kept (and linked as weighted RELATED_TO). Frequent patterns refine the ontology: run <b>Refine</b> on the Build tab.</div>
+  <div style="max-height:300px;overflow:auto"><table id="rejPatterns"></table></div>
+  <h3 class="small muted" style="margin-top:.6rem">Needs review</h3>
+  <div style="max-height:240px;overflow:auto"><table id="rejReview"></table></div>
  </div>
-</main>
-</div>
+</section>
+<script src="/static/js/render.js?v=1"></script>
 <script>
 (function(){
 'use strict';
 var S={lib:null,last:0,sig:'',timer:null,busy:false};
-var STAGES=['SCAN','PARSE','LINEAGE','CHUNK','INDEX','ONTOLOGY','EXTRACT','GRAPH_SYNC'];
+var STAGES=['SCAN','PARSE','LINEAGE','CHUNK','INDEX','ONTOLOGY','EXTRACT','REFINE','GRAPH_SYNC'];
 function $(id){return document.getElementById(id);}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
 function api(path,opt){return fetch('/api/v1/kg'+path,opt).then(function(r){return r.text().then(function(t){var j=null;try{j=JSON.parse(t);}catch(e){}
  if(!r.ok){throw new Error((j&&j.detail)||t||r.status);}return j!==null?j:t;});});}
 function post(path,body){return api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});}
 function chip(t){return '<span class="chip '+esc(t)+'">'+esc(t)+'</span>';}
+function fmtTime(ts){/* stored in UTC; shown in the browser's local time zone (IST in India) */var d=new Date(ts);if(isNaN(d))return String(ts||'').slice(11,19);var t=d.toLocaleTimeString('en-GB',{hour12:false});var n=new Date();return d.toDateString()===n.toDateString()?t:d.toLocaleDateString('en-GB',{day:'2-digit',month:'short'})+' '+t;}
+function fmtTitle(ts){var d=new Date(ts);return isNaN(d)?String(ts||''):d.toLocaleString('en-GB',{hour12:false,timeZoneName:'short'})+'  (UTC '+String(ts).slice(0,19).replace('T',' ')+')';}
 function fmtS(s){if(s==null)return '-';s=Math.round(s);if(s<90)return s+'s';if(s<5400)return Math.round(s/60)+' min';return (s/3600).toFixed(1)+' h';}
 
-function loadLibs(){return api('/libraries').then(function(d){var h='';d.libraries.forEach(function(l){
- h+='<button class="lib'+(l.library_id===S.lib?' sel':'')+'" data-id="'+esc(l.library_id)+'"><b>'+esc(l.name)+'</b><span class="small muted mono">'+esc(l.root_path)+'</span>'+(l.running?' '+chip('RUNNING'):'')+'</button>';});
- $('libs').innerHTML=h||'No libraries yet.';
- Array.prototype.forEach.call($('libs').querySelectorAll('.lib'),function(b){b.onclick=function(){select(b.getAttribute('data-id'));};});}).catch(function(e){$('libs').textContent=e.message;});}
+function legTable(title,rows){if(!rows||!rows.length||typeof rows[0]!=='object')return '<div class="small muted">'+esc(title)+': none</div>';
+ return '<div class="small"><b>'+esc(title)+'</b></div><table class="tr"><tr><th>#</th><th>document</th><th>version</th><th>heading</th><th>score</th><th>chunk</th></tr>'+rows.map(function(x){return '<tr><td>'+esc(x.rank)+'</td><td>'+esc(x.doc||'?')+'</td><td>'+esc(x.version_label||'')+'</td><td>'+esc(x.heading||'')+'</td><td>'+esc(x.score==null?'':x.score)+'</td><td class="mono muted">'+esc(String(x.chunk_id||'').slice(0,14))+'</td></tr>';}).join('')+'</table>';}
+function traceHtml(t){var h='';t=t||{};
+ h+='<div class="small muted">filtered out as superseded: '+esc(t.filtered_out_superseded)+' | timings ms: '+esc(JSON.stringify(t.timings_ms||{}))+'</div>';
+ h+=legTable('full-text (FTS)',t.fts)+legTable('vector',t.vector)+legTable('graph',t.graph)+(t.repo_vec?legTable('repo index (CodeAssist vectors)',t.repo_vec):'');
+ if(t.rrf_weights){h+='<div class="small muted">RRF weights: '+esc(JSON.stringify(t.rrf_weights))+(t.graph_dropped?(' | graph chunks dropped (no lexical overlap, weak path): '+esc(t.graph_dropped)):'')+'</div>';}
+ if(t.anchors&&t.anchors.length){h+='<div class="small"><b>graph anchors</b></div><table class="tr"><tr><th>entity</th><th>class</th><th>match</th><th>specificity</th><th>score</th></tr>'+t.anchors.map(function(a){return '<tr><td>'+esc(a.name)+'</td><td>'+esc(a['class'])+'</td><td>'+esc(a.match)+(a.match_quality!=null?' ('+esc(a.match_quality)+')':'')+'</td><td>'+esc(a.specificity==null?'':a.specificity)+'</td><td>'+esc(a.score)+'</td></tr>';}).join('')+'</table>';}
+ else if(t.graph_why_empty){h+='<div class="small muted">graph leg empty: '+esc(t.graph_why_empty)+'</div>';}
+ if(t.rejected_anchors&&t.rejected_anchors.length){h+='<details><summary class="small">rejected anchors ('+t.rejected_anchors.length+')</summary><table class="tr"><tr><th>entity</th><th>class</th><th>score</th><th>reason</th></tr>'+t.rejected_anchors.map(function(a){return '<tr><td>'+esc(a.name)+'</td><td>'+esc(a['class'])+'</td><td>'+esc(a.score)+'</td><td>'+esc(a.reason)+'</td></tr>';}).join('')+'</table></details>';}
+ if(t.ontology_classes&&t.ontology_classes.length&&typeof t.ontology_classes[0]==='object'){h+='<div class="small"><b>ontology classes</b></div><table class="tr"><tr><th>class</th><th>match</th><th>members used</th></tr>'+t.ontology_classes.map(function(c){return '<tr><td>'+esc(c['class'])+'</td><td>'+esc(c.match)+'</td><td>'+esc((c.members||[]).join(', '))+'</td></tr>';}).join('')+'</table>';}
+ if(t.graph_triples&&t.graph_triples.length){h+='<div class="small muted">'+t.graph_triples.map(esc).join('<br>')+'</div>';}
+ if(t.fused&&t.fused.length){h+='<div class="small"><b>fused context</b></div><table class="tr"><tr><th>sid</th><th>rrf score</th><th>sources</th></tr>'+t.fused.map(function(f){return '<tr><td>'+esc(f.sid)+'</td><td>'+esc(f.rrf_score)+'</td><td>'+esc((f.sources||[]).join(', '))+'</td></tr>';}).join('')+'</table>';}
+ return h;}
+function renderClasses(st){var cc=st.class_counts||[],share=st.root_class_share||0;
+ $('classShare').innerHTML=cc.length?('<span class="chip '+(share>0.2?'bad':'ok')+'">'+Math.round(share*100)+'% in root class Entity</span>'):'';
+ $('classCounts').innerHTML=cc.length?('<tr><th>class</th><th>entities</th></tr>'+cc.map(function(c){return '<tr><td>'+esc(c.class)+(c.class==='Entity'?' <span class="chip">root</span>':'')+'</td><td>'+esc(c.count)+'</td></tr>';}).join('')):'<tr><td class="muted">No entities yet.</td></tr>';}
+function loadLibs(){return api('/libraries').then(function(d){var sel=$('libSel'),cur=S.lib,sig=JSON.stringify(d.libraries.map(function(l){return [l.library_id,l.name,l.running];}));
+ if(sig===S.libSig){S.libs=d.libraries;return d.libraries;}S.libSig=sig;
+ sel.innerHTML=d.libraries.length?d.libraries.map(function(l){return '<option value="'+esc(l.library_id)+'">'+esc(l.name)+(l.running?' (running)':'')+' - '+esc(l.root_path)+'</option>';}).join(''):'<option value="">No libraries yet - add one in Build</option>';
+ S.libs=d.libraries;if(cur&&d.libraries.some(function(l){return l.library_id===cur;}))sel.value=cur;return d.libraries;}).catch(function(e){$('libSel').innerHTML='<option value="">'+esc(e.message)+'</option>';return [];});}
 
-function select(id){S.lib=id;S.last=0;S.sig='';$('log').innerHTML='';$('main').hidden=false;$('qOut').innerHTML='';loadLibs();tick(true);}
+function select(id,opts){opts=opts||{};S.lib=id;S.last=0;S.sig='';S.hasChunks=null;$('log').innerHTML='';$('ansCard').hidden=true;$('buildMain').hidden=!id;$('libSel').value=id||'';
+ if(id)LSset('kg.lib',id);S.repos=null;S.hist=[];S.selId=null;renderHist();histLoad();capFetch();
+ if(id){api('/libraries/'+encodeURIComponent(id)+'/repos').then(function(r){S.repos=r.repos||[];$('bChat').disabled=!S.repos.length;$('bChat').title=S.repos.length?'Open the home chat on this library with this question':'No CodeAssist repository covers this folder yet: ingest it on the home page first';}).catch(function(){S.repos=[];});}
+ if(opts.tab){setTab(opts.tab);}tick(true);}
+
+var CAPCLS={full:'full',graph:'graph',semantic:'semantic',lexical:'lexical',none:'none'};
+function capFetch(){if(!S.lib){$('cap').className='cap none';$('cap').textContent='no library';return;}var id=S.lib;
+ api('/libraries/'+encodeURIComponent(id)+'/capability').then(function(c){if(id!==S.lib)return;S.cap=c;renderCap();}).catch(function(){});}
+function renderCap(){var c=S.cap||{},lvl=c.level||'none',el=$('cap');el.className='cap '+(CAPCLS[lvl]||'none');
+ el.innerHTML='level: '+esc(lvl)+' <small>ontology '+(c.ontology_version?('v'+esc(c.ontology_version)):'none')+'</small> <small>'+(c.ready_for_inference?'ready':'not ready')+'</small>';
+ el.title='Capability for inference: none < lexical < semantic < graph < full. Ready = the ontology is published and extraction has caught up.';}
+
+/* ---- tabs ---- */
+var TABS=['ask','build','library'];
+function setTab(t){if(TABS.indexOf(t)<0)t='ask';S.tab=t;TABS.forEach(function(n){var on=n===t;$('tab-'+n).setAttribute('aria-selected',on);$('tab-'+n).tabIndex=on?0:-1;$('p-'+n).hidden=!on;});
+ try{history.replaceState(null,'','#'+t);}catch(e){}if(t==='library'&&S.lib){S.sig='';tick(true);}if(t==='ask')setTimeout(function(){$('qText').focus();},0);}
+Array.prototype.forEach.call(document.querySelectorAll('.tab'),function(b){b.onclick=function(){S.userTab=true;setTab(b.getAttribute('data-tab'));};
+ b.onkeydown=function(e){var i=TABS.indexOf(b.getAttribute('data-tab')),n=e.key==='ArrowRight'?i+1:e.key==='ArrowLeft'?i-1:e.key==='Home'?0:e.key==='End'?2:null;if(n==null)return;e.preventDefault();n=(n+3)%3;S.userTab=true;setTab(TABS[n]);$('tab-'+TABS[n]).focus();};});
+Array.prototype.forEach.call(document.querySelectorAll('[data-goto]'),function(a){a.onclick=function(e){e.preventDefault();S.userTab=true;setTab(a.getAttribute('data-goto'));};});
+
+/* ---- localStorage shared with the home page (keys crag.runner / crag.model, JSON encoded) ---- */
+function LSget(k,d){try{var v=localStorage.getItem('crag.'+k);return v===null?d:JSON.parse(v);}catch(e){return d;}}
+function LSset(k,v){try{localStorage.setItem('crag.'+k,JSON.stringify(v));}catch(e){}}
+S.runner=LSget('runner','');S.model=LSget('model','');
+function shortModel(m){return String(m||'').replace(/^@cf\//,'').replace(/^models\//,'');}
+function loadRunners(){var sel=$('runnerSel');
+ return fetch('/api/v1/runners').then(function(r){return r.json();}).then(function(r){var list=r.runners||[];S.runnerLabels={};list.forEach(function(x){S.runnerLabels[x.name]=x.label||x.name;});
+  sel.innerHTML='<option value="">Default ('+esc(S.runnerLabels[r.default]||r.default)+')</option>'+list.map(function(x){return '<option value="'+esc(x.name)+'"'+(x.configured?'':' disabled')+' title="'+esc(x.configured?(x.label||x.name):(x.error||'not configured'))+'">'+esc(x.label||x.name)+(x.configured?'':' (not configured)')+'</option>';}).join('');
+  if(S.runner&&!list.some(function(x){return x.name===S.runner&&x.configured;})){S.runner='';LSset('runner','');}
+  sel.value=S.runner;}).catch(function(){sel.innerHTML='<option value="">Default</option>';}).then(loadModels);}
+function loadModels(){var sel=$('modelSel');
+ return fetch('/api/v1/models'+(S.runner?('?runner='+encodeURIComponent(S.runner)):'')).then(function(res){if(res.status===400&&S.runner){S.runner='';LSset('runner','');$('runnerSel').value='';return fetch('/api/v1/models');}return res;})
+ .then(function(r){return r.json();}).then(function(r){var runner=r.runner||'ollama',models=(r.models||[]).filter(function(m){return m!==r.default;});
+  sel.innerHTML='<option value="" title="'+esc(r.default)+'">Default ('+esc(shortModel(r.default))+')</option><optgroup label="'+esc((S.runnerLabels&&S.runnerLabels[runner])||runner)+' models">'+models.map(function(m){return '<option value="'+esc(m)+'" title="'+esc(m)+'">'+esc(shortModel(m))+'</option>';}).join('')+'</optgroup>';
+  if(S.model&&S.model!==r.default&&models.indexOf(S.model)<0){S.model='';LSset('model','');}sel.value=S.model===r.default?'':S.model;}).catch(function(){sel.innerHTML='<option value="">Default</option>';});}
+$('runnerSel').onchange=function(){S.runner=this.value;LSset('runner',S.runner);loadModels();};
+$('modelSel').onchange=function(){S.model=this.value;LSset('model',S.model);};
+
+/* ---- answers: the SAME renderer as the home page (static/js/render.js); [S#] markers become chips in text nodes only ---- */
+var CITE_RE=/\[(S\d+(?:\s*[,;]\s*S\d+)*)\]/g,CITE_SKIP={CODE:1,PRE:1,A:1,BUTTON:1,SCRIPT:1,STYLE:1,TEXTAREA:1};
+function citify(root){var nodes=[],w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT,null),n;
+ while((n=w.nextNode())){var skip=false;for(var p=n.parentNode;p&&p!==root;p=p.parentNode){if(CITE_SKIP[p.nodeName]||(p.classList&&p.classList.contains('codeblock'))){skip=true;break;}}
+  if(!skip&&n.nodeValue.indexOf('[S')>=0)nodes.push(n);}
+ nodes.forEach(function(t){var txt=t.nodeValue,frag=document.createDocumentFragment(),last=0,m;CITE_RE.lastIndex=0;
+  while((m=CITE_RE.exec(txt))){if(m.index>last)frag.appendChild(document.createTextNode(txt.slice(last,m.index)));
+   m[1].split(/\s*[,;]\s*/).forEach(function(id){var a=document.createElement('a');a.className='cite';a.href='#cit-'+id;a.setAttribute('data-sid',id);a.title='Show citation '+id;a.textContent='['+id+']';frag.appendChild(a);});
+   last=m.index+m[0].length;}
+  if(last===0)return;if(last<txt.length)frag.appendChild(document.createTextNode(txt.slice(last)));t.parentNode.replaceChild(frag,t);});}
+function renderAnswer(el,text){el.innerHTML=Render.renderMarkdown(text||'');citify(el);}
+function copyText(text){if(navigator.clipboard&&window.isSecureContext)return navigator.clipboard.writeText(text);var ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();document.execCommand('copy');ta.remove();return Promise.resolve();}
+document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('[data-copy="code"]');if(!b)return;var cb=b.closest('.codeblock'),code=cb&&cb.querySelector('code');if(!code)return;
+ copyText(code.innerText).then(function(){var lab=b.querySelector('span')||b,old=lab.textContent;lab.textContent='Copied';setTimeout(function(){lab.textContent=old;},1400);});});
+document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a.cite');if(!a)return;e.preventDefault();var row=document.getElementById('cit-'+a.getAttribute('data-sid'));
+ if(row){row.scrollIntoView({block:'center',behavior:'smooth'});row.classList.add('flash');setTimeout(function(){row.classList.remove('flash');},1600);}});
 
 function renderStatus(st){
- var l=st.library,c=st.counts;$('libName').textContent=l.name;$('libPath').textContent=l.root_path+(st.watching?'  (watching)':'');
+ var l=st.library,c=st.counts;$('libName').textContent=l.name;S.hasChunks=(c.chunks||0)>0;if(!S.userTab&&!S.tabChosen){S.tabChosen=true;setTab(S.hasChunks?'ask':'build');}$('askEmpty').hidden=S.hasChunks;$('libPath').textContent=l.root_path+(st.watching?'  (watching)':'');
  var ready=$('readyChip');ready.textContent=st.ready_for_inference?'ready for graph inferencing':(st.running?'ingesting...':'not ready');ready.className='chip badge-ready '+(st.ready_for_inference?'ok':(st.running?'RUNNING':'QUEUED'));
  var vs=c.versions_by_status||{};
  var items=[['files',c.files],['families',c.families],['versions',c.versions],['Active',vs.Active||0],['Superseded',vs.Superseded||0],['Draft',vs.Draft||0],['Tombstoned',vs.Tombstoned||0],['chunks',c.chunks],['entities',c.entities],['relations',c.relations]];
@@ -124,10 +304,14 @@ function renderStatus(st){
   $('etaLine').textContent='total ETA '+fmtS(st.estimate.total_eta_s)+' | ready for inference in '+fmtS(st.estimate.ready_for_inference_eta_s);}else{$('etaLine').textContent=run?('last run: '+run.state.toLowerCase()):'';}
  $('stages').innerHTML=STAGES.map(function(s){var j=jobs[s]||{state:'-',total:0,done:0},pct=j.total?Math.min(100,100*(j.done+(j.failed||0))/j.total):(j.state==='COMPLETED'?100:0);
   var e=est[s],sub=est.PARSE_OCR&&s==='PARSE'?'<div class="sub">OCR (vision): '+est.PARSE_OCR.pending_items+' img, ~'+fmtS(est.PARSE_OCR.eta_s)+' ('+esc(est.PARSE_OCR.basis)+')</div>':'';
+  if(j.state==='PAUSED'&&st.llm_health&&st.llm_health.state==='paused'){sub+='<div class="sub" style="color:var(--warn)">'+esc(st.llm_health.reason||'LLM unavailable')+'<br>next probe '+esc(st.llm_health.next_probe_at?fmtTime(st.llm_health.next_probe_at):'soon')+'</div>';}
   return '<div class="stage '+esc(j.state)+'"><b>'+s.replace('_',' ')+'</b><div>'+(j.state==='-'?'<span class="muted small">idle</span>':chip(j.state))+'</div><div class="bar"><i style="width:'+pct+'%"></i></div>'
    +'<div class="small muted">'+(j.total?(j.done+'/'+j.total+(j.failed?(' ('+j.failed+' failed)'):'')):'')+'</div><div class="small muted">'+(j.state==='RUNNING'&&j.eta_s!=null?('eta '+fmtS(j.eta_s)):(e&&j.state!=='COMPLETED'?('eta '+fmtS(e.eta_s)):''))+'</div>'+sub+'</div>';}).join('');
- $('bCancel').disabled=!st.running;$('bNeo').hidden=false;
- var sig=[st.ontology_version,c.versions,c.entities,st.running].join('|');if(sig!==S.sig){S.sig=sig;loadOntology();loadFamilies();}
+ var lh=st.llm_health,pb=$('pauseBox');
+ var pt=$('pauseTop');if(lh&&lh.state==='paused'){pt.hidden=false;pt.textContent='Ingestion is paused: '+(lh.reason||'LLM unavailable')+'. Questions still work with the content indexed so far.';}else{pt.hidden=true;}
+ if(lh&&lh.state==='paused'){pb.hidden=false;pb.textContent='PAUSED: '+(lh.reason||'LLM unavailable')+' (since '+fmtTime(lh.since)+'). Unprocessed items stay pending. Next health probe '+(lh.next_probe_at?fmtTime(lh.next_probe_at):'soon')+'; it resumes automatically, or press Run (incremental).';}else{pb.hidden=true;}
+ renderClasses(st);$('bCancel').disabled=!st.running;$('bNeo').hidden=false;if(S.wasRunning&&!st.running)capFetch();S.wasRunning=st.running;if(!S.cap||S.capReady!==!!st.ready_for_inference){S.capReady=!!st.ready_for_inference;capFetch();}
+ var sig=[st.ontology_version,c.versions,c.entities,st.running,JSON.stringify(c.rejections_by_status||{})].join('|');if(sig!==S.sig){S.sig=sig;if(S.tab==='library'){loadOntology();loadFamilies();loadRejections();}else{S.sig='';}}
 }
 
 function loadOntology(){var id=S.lib;
@@ -142,13 +326,38 @@ function loadOntology(){var id=S.lib;
   return api('/libraries/'+encodeURIComponent(id)+'/ontology/versions');}).then(function(v){$('ontoVersions').textContent='versions: '+v.versions.map(function(x){return x.version+(x.published?'':' (rejected)');}).join(', ');})
  .catch(function(){$('tree').innerHTML='<span class="muted">No ontology published yet.</span>';$('props').innerHTML='';$('ontoVersions').textContent='';});}
 
-function loadFamilies(){api('/libraries/'+encodeURIComponent(S.lib)+'/families').then(function(d){var h='<tr><th>family</th><th>versions (oldest to newest)</th></tr>';
- d.families.forEach(function(f){h+='<tr><td><b>'+esc(f.title)+'</b></td><td>'+f.versions.map(function(v){return '<div>'+chip(v.status)+' v'+esc(v.version_label)+' <span class="muted mono small">'+esc(v.rel_path)+'</span> <span class="small muted">'+esc(v.effective_from||'')+' - '+esc(v.effective_to||'present')+'</span></div>';}).join('')+'</td></tr>';});
- $('fams').innerHTML=h;});}
+function loadRejections(){var id=S.lib;
+ api('/libraries/'+encodeURIComponent(id)+'/rejections/summary').then(function(d){
+  var tot=Object.keys(d.counts).map(function(k){return k+' '+d.counts[k];}).join(' | ');
+  $('rejLine').textContent=tot?('('+tot+'; refine at support>='+d.thresholds.min_support+', docs>='+d.thresholds.min_docs+')'):'(none)';
+  var h='<tr><th>predicate / class</th><th>subject &rarr; object</th><th>support</th><th>docs</th><th>status</th></tr>';
+  d.patterns.forEach(function(p){h+='<tr><td class="mono">'+esc(p.kind==='relation'?p.predicate:'entity class')+'</td><td>'+esc(p.kind==='relation'?(p.subject_class+' \u2192 '+p.object_class):p.proposed_class)+'</td><td>'+p.support+'</td><td>'+p.docs+'</td><td>'+chip(p.status)+(p.eligible?' <span class="small muted">ready to refine</span>':'')+'</td></tr>';});
+  $('rejPatterns').innerHTML=d.patterns.length?h:'<tr><td class="muted">No rejections.</td></tr>';
+  return api('/libraries/'+encodeURIComponent(id)+'/rejections?status=review&limit=100');}).then(function(r){
+  var h='<tr><th>rejection</th><th>reason</th><th></th></tr>';
+  r.rejections.forEach(function(x){var what=x.kind==='relation'?(x.subject_name+' -'+x.predicate+'-> '+x.object_name):(x.subject_name+' ['+x.proposed_class+']');
+   var why=(x.resolution&&x.resolution.review)||x.reason||'';
+   h+='<tr><td class="small">'+esc(what)+'</td><td class="small muted">'+esc(why)+'</td><td><button class="btn sm" data-dismiss="'+esc(x.rej_id)+'">Dismiss</button></td></tr>';});
+  $('rejReview').innerHTML=r.rejections.length?h:'<tr><td class="muted">Nothing to review.</td></tr>';
+  Array.prototype.forEach.call($('rejReview').querySelectorAll('[data-dismiss]'),function(b){b.onclick=function(){
+   post('/libraries/'+encodeURIComponent(S.lib)+'/rejections/'+encodeURIComponent(b.getAttribute('data-dismiss'))+'/dismiss').then(loadRejections).catch(function(e){$('refineMsg').textContent=e.message;});};});
+ }).catch(function(e){$('rejPatterns').innerHTML='<tr><td class="muted">'+esc(e.message)+'</td></tr>';});}
+function loadFamilies(){var base='/libraries/'+encodeURIComponent(S.lib);
+ api(base+'/families').then(function(d){var h='<tr><th>family</th><th>versions (oldest to newest)</th></tr>';
+ d.families.forEach(function(f){h+='<tr><td><b>'+esc(f.title)+'</b></td><td>'+f.versions.map(function(v){return '<div>'+chip(v.status)+' v'+esc(v.version_label)+' <span class="muted mono small">'+esc(v.rel_path)+'</span> <span class="small muted">'+esc(v.effective_from||'')+' - '+esc(v.effective_to||'present')+'</span>'+(f.versions.length>1?' <button class="btn sm" data-split="'+esc(v.version_id)+'">Split</button>':'')+'</div>';}).join('')+'</td></tr>';});
+ $('fams').innerHTML=h;
+ Array.prototype.forEach.call($('fams').querySelectorAll('[data-split]'),function(b){b.onclick=function(){if(!confirm('Move this version into a family of its own?'))return;
+  post(base+'/versions/'+encodeURIComponent(b.getAttribute('data-split'))+'/split').then(function(){$('famMsg').textContent='split done';S.sig='';tick(true);}).catch(function(e){$('famMsg').textContent=e.message;});};});});
+ api(base+'/families/suggestions').then(function(d){var h='<tr><th>family A</th><th>family B</th><th>score</th><th>why</th><th></th></tr>';
+  d.suggestions.forEach(function(x){h+='<tr><td>'+esc(x.family_a.title)+' <span class="muted small">('+x.family_a.versions+')</span></td><td>'+esc(x.family_b.title)+' <span class="muted small">('+x.family_b.versions+')</span></td><td>'+esc(x.score)+'</td><td class="small muted">'+esc(x.reasons.join('; '))+'</td><td><button class="btn sm" data-merge="'+esc(x.family_a.family_id)+','+esc(x.family_b.family_id)+'">Merge</button></td></tr>';});
+  $('famSug').innerHTML=d.suggestions.length?h:'<tr><td class="muted">No suggestions.</td></tr>';
+  Array.prototype.forEach.call($('famSug').querySelectorAll('[data-merge]'),function(b){b.onclick=function(){if(!confirm('Merge these two families? Versions are re-ordered and statuses re-resolved.'))return;
+   post(base+'/families/merge',{family_ids:b.getAttribute('data-merge').split(',')}).then(function(){$('famMsg').textContent='merged';S.sig='';tick(true);}).catch(function(e){$('famMsg').textContent=e.message;});};});
+ }).catch(function(e){$('famSug').innerHTML='<tr><td class="muted">'+esc(e.message)+'</td></tr>';});}
 
-function pollEvents(){var q='/libraries/'+encodeURIComponent(S.lib)+'/events?after='+S.last+'&limit=300'+($('lvl').value?'&level='+$('lvl').value:'');
+function pollEvents(){if(S.tab!=='build')return Promise.resolve();var q='/libraries/'+encodeURIComponent(S.lib)+'/events?after='+S.last+'&limit=300'+($('lvl').value?'&level='+$('lvl').value:'');
  return api(q).then(function(d){if(!d.events.length)return;var box=$('log'),stick=box.scrollTop+box.clientHeight>=box.scrollHeight-30;
-  d.events.forEach(function(e){var div=document.createElement('div');div.className='lvl-'+e.level;div.textContent=e.ts.slice(11,19)+' ['+e.stage+'] '+e.action+' '+(e.detail||'');box.appendChild(div);});
+  d.events.forEach(function(e){var div=document.createElement('div');div.className='lvl-'+e.level;div.textContent=fmtTime(e.ts)+' ['+e.stage+'] '+e.action+' '+(e.detail||'');div.title=fmtTitle(e.ts);box.appendChild(div);});
   while(box.childNodes.length>1500){box.removeChild(box.firstChild);}S.last=d.last_id;if(stick)box.scrollTop=box.scrollHeight;});}
 
 function tick(force){if(!S.lib||S.busy&&!force)return;S.busy=true;
@@ -156,19 +365,66 @@ function tick(force){if(!S.lib||S.busy&&!force)return;S.busy=true;
 setInterval(function(){tick(false);},2000);setInterval(loadLibs,10000);
 
 $('addForm').onsubmit=function(ev){ev.preventDefault();$('addMsg').textContent='';
- post('/libraries',{name:$('fName').value,root_path:$('fPath').value,watch:$('fWatch').checked,run:$('fRun').checked}).then(function(l){$('fPath').value='';$('fName').value='';select(l.library_id);})
+ post('/libraries',{name:$('fName').value,root_path:$('fPath').value,watch:$('fWatch').checked,run:$('fRun').checked}).then(function(l){$('fPath').value='';$('fName').value='';return loadLibs().then(function(){S.userTab=true;select(l.library_id);setTab('build');});})
  .catch(function(e){$('addMsg').textContent=e.message;});};
 $('bInc').onclick=function(){post('/libraries/'+S.lib+'/runs',{mode:'incremental'}).then(function(){tick(true);});};
 $('bFull').onclick=function(){if(confirm('Re-parse everything and rebuild the ontology from scratch?'))post('/libraries/'+S.lib+'/runs',{mode:'full'}).then(function(){tick(true);});};
 $('bCancel').onclick=function(){api('/libraries/'+S.lib).then(function(st){if(st.current_run&&st.running)return post('/runs/'+st.current_run.run_id+'/cancel');}).then(function(){tick(true);});};
 $('bNeo').onclick=function(){$('neoMsg').textContent='syncing...';post('/libraries/'+S.lib+'/neo4j/sync').then(function(r){$('neoMsg').textContent='Neo4j: '+r.status+(r.reason?(' - '+r.reason):(r.rows?(' ('+r.rows+' rows)'):''));}).catch(function(e){$('neoMsg').textContent=e.message;});};
+$('bRefine').onclick=function(){$('refineMsg').textContent='starting...';post('/libraries/'+S.lib+'/refine').then(function(r){$('refineMsg').textContent=r.coalesced?'queued after the current run':'refine run started';tick(true);}).catch(function(e){$('refineMsg').textContent=e.message;});};
 $('lvl').onchange=function(){S.last=0;$('log').innerHTML='';tick(true);};
-$('qForm').onsubmit=function(ev){ev.preventDefault();var out=$('qOut');out.innerHTML='<span class="muted">thinking...</span>';
- post('/libraries/'+S.lib+'/query',{question:$('qText').value,as_of:$('qAsOf').value||null}).then(function(r){
-  var h='<div class="ans">'+esc(r.answer)+'</div><div class="small muted">route: '+esc(r.route.kind)+' / '+esc(r.route.temporal)+(r.route.as_of?(' ('+esc(r.route.as_of)+')'):'')+'</div>';
-  h+='<table><tr><th>#</th><th>document</th><th>version</th><th>status</th><th>effective</th><th>source</th></tr>'+r.citations.map(function(c){return '<tr><td>['+esc(c.sid)+']</td><td>'+esc(c.doc)+'</td><td>v'+esc(c.version)+'</td><td>'+chip(c.status)+'</td><td class="small">'+esc(c.effective_from||'?')+' - '+esc(c.effective_to||'present')+'</td><td class="mono small">'+esc(c.path)+(c.heading?('#'+esc(c.heading)):'')+'</td></tr>';}).join('')+'</table>';
-  h+='<details><summary>trace</summary><pre>'+esc(JSON.stringify(r.trace,null,2))+'</pre></details>';out.innerHTML=h;}).catch(function(e){out.innerHTML='<span class="bad">'+esc(e.message)+'</span>';});};
-loadLibs().then(function(){var first=$('libs').querySelector('.lib');if(first)select(first.getAttribute('data-id'));});
+/* ---- Ask ---- */
+function fmtLocal(ts){var d=new Date(ts);return isNaN(d)?String(ts||''):d.toLocaleString('en-GB',{hour12:false,day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});}
+function histLoad(){var id=S.lib;if(!id){S.hist=[];renderHist();return;}
+ api('/libraries/'+encodeURIComponent(id)+'/queries?limit=20').then(function(d){if(id!==S.lib)return;S.hist=d.queries||[];renderHist();}).catch(function(){if(id===S.lib){S.hist=[];renderHist();}});}
+function renderHist(){var h=S.hist||[],box=$('hist');
+ box.innerHTML=h.length?h.map(function(x,i){var q=String(x.question||'');return '<button type="button" data-i="'+i+'" class="'+(x.query_id===S.selId?'sel':'')+'" title="Show the saved answer (no new model call)"><span class="hq">'+esc(q.length>90?q.slice(0,90)+'...':q)+(x.as_of?(' <span class="muted">(as of '+esc(x.as_of)+')</span>'):'')+'</span>'
+  +'<span class="hm"><span title="'+esc(fmtTitle(x.created_at))+'">'+esc(fmtTime(x.created_at))+'</span>'+(x.model?('<span>'+esc(shortModel(x.model))+'</span>'):'')+'<span class="ob '+esc(x.origin)+'" title="'+(x.origin==='chat'?'asked in the home chat':'asked on this page')+'">'+esc(x.origin||'kg')+'</span>'
+  +(x.count>1?('<span title="asked '+x.count+' times; newest shown">&times;'+x.count+'</span>'):'')+(x.stale?'<span class="sdot" title="The library changed since this answer" aria-label="stale"></span>':'')+'</span></button>';}).join(''):'none yet';
+ Array.prototype.forEach.call(box.querySelectorAll('button'),function(b){b.onclick=function(){loadSaved(h[+b.getAttribute('data-i')].query_id);};});}
+function loadSaved(qid){var lib=S.lib;S.selId=qid;renderHist();
+ api('/queries/'+encodeURIComponent(qid)).then(function(d){if(lib!==S.lib)return;$('qText').value=d.question||'';$('qAsOf').value=d.as_of||'';S.last_q=d.question;showResult(d.result,d);})
+ .catch(function(e){$('ansCard').hidden=false;$('saved').hidden=true;$('ans').innerHTML='<span class="bad">'+esc(e.message)+'</span>';});}
+function savedBanner(d){var box=$('saved');if(!d){box.hidden=true;box.innerHTML='';box.className='saved';return;}
+ box.hidden=false;box.className='saved'+(d.stale?' stale':'');
+ box.innerHTML='<div>Saved answer from <b>'+esc(fmtLocal(d.created_at))+'</b> &middot; '+esc(shortModel(d.model)||'default model')+' &middot; context <span class="fp">'+esc(d.fingerprint||'')+'</span> &middot; <span class="muted">'+esc(d.origin==='chat'?'asked in the home chat':'asked here')+'</span></div>'
+  +(d.stale?('<div class="stl">The library changed since this answer ('+esc(d.stale_reason||'content changed')+') &mdash; Re-run for an up-to-date answer</div>'):'')
+  +'<div class="row"><button type="button" class="btn sm pri" id="bRerun">Re-run</button><button type="button" class="btn sm" id="bDel">Delete</button></div>';
+ $('bRerun').onclick=function(){$('qText').value=d.question||'';$('qAsOf').value=d.as_of||'';ask();};
+ $('bDel').onclick=function(){api('/queries/'+encodeURIComponent(d.query_id),{method:'DELETE'}).then(function(){S.selId=null;$('ansCard').hidden=true;savedBanner(null);histLoad();}).catch(function(e){alert(e.message);});};}
+function showResult(r,saved){var card=$('ansCard');card.hidden=false;savedBanner(saved||null);
+ if(!saved){S.cap=Object.assign({},S.cap||{},r.capability||{});renderCap();}
+ renderAnswer($('ans'),r.answer||'');var cits=r.citations||[];$('cits').innerHTML=cits.length?citRows(r):'<tr><td class="muted">No citations.</td></tr>';
+ $('fp').textContent='context '+(r.context_fingerprint||'');$('modelUsed').textContent=r.model?(' '+(r.model.runner||'')+' / '+shortModel(r.model.model||'default')):'';
+ var rt=r.route||{},tm=(r.trace&&r.trace.timings_ms)||{};
+ $('routeLine').textContent='route: '+rt.kind+' / '+rt.temporal+(rt.as_of?(' ('+rt.as_of+')'):'')+(tm.total!=null?(' | '+tm.total+' ms'):'');
+ $('howLine').textContent=(rt.kind||'')+' / '+(rt.temporal||'')+' | '+(r.sources||[]).join(', ')+' | '+cits.length+' passage(s)';
+ $('howBody').innerHTML=howHtml(r);card.scrollIntoView({block:'nearest',behavior:'smooth'});}
+function citRows(r){return '<tr><th>#</th><th>document</th><th>version</th><th>status</th><th>effective</th><th>source</th><th>via</th></tr>'+r.citations.map(function(c){return '<tr id="cit-'+esc(c.sid)+'"><td>['+esc(c.sid)+']</td><td>'+esc(c.doc)+'</td><td>v'+esc(c.version)+'</td><td>'+chip(c.status)+'</td><td class="small">'+esc(c.effective_label||((c.effective_from||'?')+' - '+(c.effective_to||'present')))+'</td><td class="mono small">'+esc(c.path)+(c.heading?('#'+esc(c.heading)):'')+'</td><td class="small">'+esc((c.sources||[]).join(', '))+'</td></tr>';}).join('');}
+function howHtml(r){var t=r.trace||{},rt=r.route||{},cap=r.capability||{},h='';
+ h+='<div class="small"><b>Route</b>: '+esc(rt.kind)+' / '+esc(rt.temporal)+(rt.as_of?(' ('+esc(rt.as_of)+')'):'')+(rt.reason?(' - '+esc(rt.reason)):'')+'</div>';
+ h+='<div class="small"><b>Capability</b>: '+esc(cap.level||'?')+(cap.semantic_source?(' (semantic: '+esc(cap.semantic_source)+')'):'')+(cap.ontology_version?(' | ontology v'+esc(cap.ontology_version)):'')+'</div>';
+ if(r.model){h+='<div class="small"><b>Model</b>: '+esc(r.model.runner||'')+' / '+esc(r.model.model||'default')+(r.model.resolved&&r.model.resolved!==r.model.model?(' -> '+esc(r.model.resolved)):'')+'</div>';}
+ h+='<div class="small"><b>Context</b>: fingerprint <span class="fp">'+esc(r.context_fingerprint||'')+'</span> | '+esc(r.context_chars||0)+' characters | '+(r.graph_facts||[]).length+' graph fact(s)</div>';
+ if(r.graph_facts&&r.graph_facts.length){h+='<details><summary class="small">graph facts sent to the model</summary><div class="small muted">'+r.graph_facts.map(esc).join('<br>')+'</div></details>';}
+ return h+traceHtml(t)+'<details><summary>raw JSON</summary><pre>'+esc(JSON.stringify({route:r.route,trace:r.trace,model:r.model},null,2))+'</pre></details>';}
+function ask(){var q=$('qText').value.trim();if(!q||!S.lib||S.asking)return;S.asking=true;var go=$('qGo'),card=$('ansCard'),lib=S.lib;go.disabled=true;go.textContent='Asking...';card.hidden=false;card.setAttribute('aria-busy','true');
+ savedBanner(null);S.selId=null;$('ans').innerHTML='<span class="muted">Retrieving context and asking the model...</span>';$('cits').innerHTML='';$('howBody').innerHTML='';$('howLine').textContent='';$('fp').textContent='';$('modelUsed').textContent='';$('routeLine').textContent='';
+ var asOf=$('qAsOf').value||null;
+ post('/libraries/'+encodeURIComponent(lib)+'/query',{question:q,as_of:asOf,model:S.model||'',runner:S.runner||''}).then(function(r){
+  S.last_q=q;if(lib!==S.lib)return;S.selId=r.query_id||null;showResult(r,null);histLoad();
+ }).catch(function(e){$('ans').innerHTML='<span class="bad">'+esc(e.message)+'</span>';}).then(function(){S.asking=false;go.disabled=false;go.textContent='Ask';card.setAttribute('aria-busy','false');});}
+$('qForm').onsubmit=function(ev){ev.preventDefault();ask();};
+$('qText').onkeydown=function(e){if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();ask();}};
+$('bChat').onclick=function(){var r=(S.repos||[])[0];if(!r){$('qHint').textContent='No CodeAssist repository covers this folder yet: ingest it on the home page first.';return;}
+ window.location.href='/?repo_id='+encodeURIComponent(r.repo_id)+'&q='+encodeURIComponent($('qText').value.trim())+'#chat';};
+$('libSel').onchange=function(){select(this.value,{tab:null});S.tabChosen=false;S.userTab=false;};
+var P=new URLSearchParams(location.search);
+var hashTab=location.hash.slice(1);if(TABS.indexOf(hashTab)>=0){S.userTab=true;setTab(hashTab);}
+loadRunners();
+loadLibs().then(function(libs){var want=P.get('library')||LSget('kg.lib','');var id=libs.some(function(l){return l.library_id===want;})?want:(libs[0]&&libs[0].library_id);
+ if(!id){setTab('build');return;}select(id);
+ var q=P.get('q');if(q){S.userTab=true;setTab('ask');$('qText').value=q;ask();}});
 })();
 </script>
 </body>

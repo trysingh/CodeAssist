@@ -1,12 +1,15 @@
 """SQLite persistence of the Knowledge Library (raw aiosqlite, WAL, one connection per operation)."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import sqlite3
+import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, Iterable, List, Optional, Sequence
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import aiosqlite
 
@@ -27,7 +30,9 @@ CREATE TABLE IF NOT EXISTS kg_versions(
   version_id TEXT PRIMARY KEY, library_id TEXT NOT NULL, family_id TEXT, rel_path TEXT NOT NULL, content_hash TEXT, text_hash TEXT,
   version_label TEXT, version_order INTEGER, status TEXT DEFAULT 'Pending', effective_from TEXT, effective_to TEXT, published_date TEXT,
   superseded_by TEXT, duplicate_of TEXT, title TEXT, filetype TEXT, ingested_at TEXT, valid_from TEXT, valid_to TEXT,
-  meta_json TEXT DEFAULT '{}', minhash TEXT, extracted_with TEXT);
+  meta_json TEXT DEFAULT '{}', minhash TEXT, extracted_with TEXT, effective_source TEXT, title_source TEXT);
+CREATE TABLE IF NOT EXISTS kg_family_overrides(
+  library_id TEXT NOT NULL, version_id TEXT NOT NULL, forced_family_id TEXT NOT NULL, created_at TEXT, note TEXT, PRIMARY KEY(library_id, version_id));
 CREATE TABLE IF NOT EXISTS kg_sections(
   section_id TEXT PRIMARY KEY, version_id TEXT NOT NULL, library_id TEXT NOT NULL, ordinal INTEGER, level INTEGER, heading TEXT,
   heading_path TEXT, text TEXT, char_start INTEGER, page INTEGER);
@@ -42,7 +47,13 @@ CREATE TABLE IF NOT EXISTS kg_entities(
   description TEXT, first_seen_version TEXT, UNIQUE(library_id, class_name, norm_name));
 CREATE TABLE IF NOT EXISTS kg_relations(
   rel_id TEXT PRIMARY KEY, library_id TEXT NOT NULL, subj_id TEXT, predicate TEXT, obj_id TEXT, version_id TEXT, chunk_id TEXT,
-  confidence REAL, valid_from TEXT, valid_to TEXT);
+  confidence REAL, valid_from TEXT, valid_to TEXT, asserted_predicate TEXT, origin TEXT DEFAULT 'extract');
+CREATE TABLE IF NOT EXISTS kg_rejections(
+  rej_id TEXT PRIMARY KEY, library_id TEXT NOT NULL, version_id TEXT, chunk_id TEXT, kind TEXT NOT NULL,
+  subject_name TEXT, subject_entity_id TEXT, subject_class TEXT, predicate TEXT, object_name TEXT, object_entity_id TEXT, object_class TEXT,
+  proposed_class TEXT, confidence REAL, reason TEXT, ontology_version TEXT, status TEXT DEFAULT 'pending', source TEXT DEFAULT 'extract',
+  created_at TEXT, resolved_at TEXT, resolution_json TEXT);
+CREATE TABLE IF NOT EXISTS kg_meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS kg_mentions(
   entity_id TEXT NOT NULL, chunk_id TEXT NOT NULL, version_id TEXT, PRIMARY KEY(entity_id, chunk_id));
 CREATE TABLE IF NOT EXISTS kg_runs(
@@ -59,6 +70,10 @@ CREATE TABLE IF NOT EXISTS kg_events(
 CREATE TABLE IF NOT EXISTS kg_meter(
   stage TEXT PRIMARY KEY, items REAL DEFAULT 0, bytes REAL DEFAULT 0, seconds REAL DEFAULT 0, llm_calls REAL DEFAULT 0,
   llm_seconds REAL DEFAULT 0, ewma_item_s REAL, ewma_bytes_s REAL, ewma_llm_s REAL, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS kg_queries(
+  query_id TEXT PRIMARY KEY, library_id TEXT NOT NULL, question TEXT NOT NULL, as_of TEXT, runner TEXT, model TEXT, created_at TEXT,
+  result_json TEXT, context_fingerprint TEXT, library_state_json TEXT DEFAULT '{}', duration_ms INTEGER, origin TEXT DEFAULT 'kg');
+CREATE INDEX IF NOT EXISTS ix_kg_queries_lib ON kg_queries(library_id, created_at);
 CREATE INDEX IF NOT EXISTS ix_kg_files_lib ON kg_files(library_id, deleted);
 CREATE INDEX IF NOT EXISTS ix_kg_versions_lib ON kg_versions(library_id, status);
 CREATE INDEX IF NOT EXISTS ix_kg_versions_family ON kg_versions(family_id);
@@ -69,13 +84,50 @@ CREATE INDEX IF NOT EXISTS ix_kg_chunks_lib ON kg_chunks(library_id, embedded);
 CREATE INDEX IF NOT EXISTS ix_kg_entities_lib ON kg_entities(library_id);
 CREATE INDEX IF NOT EXISTS ix_kg_relations_lib ON kg_relations(library_id, version_id);
 CREATE INDEX IF NOT EXISTS ix_kg_mentions_chunk ON kg_mentions(chunk_id);
+CREATE INDEX IF NOT EXISTS ix_kg_relations_subj ON kg_relations(subj_id);
+CREATE INDEX IF NOT EXISTS ix_kg_relations_obj ON kg_relations(obj_id);
 CREATE INDEX IF NOT EXISTS ix_kg_runs_lib ON kg_runs(library_id, started_at);
 CREATE INDEX IF NOT EXISTS ix_kg_jobs_run ON kg_jobs(run_id);
 CREATE INDEX IF NOT EXISTS ix_kg_tasks_job ON kg_tasks(job_id);
+CREATE INDEX IF NOT EXISTS ix_kg_rejections_lib ON kg_rejections(library_id, status);
+CREATE INDEX IF NOT EXISTS ix_kg_rejections_ver ON kg_rejections(version_id);
 CREATE INDEX IF NOT EXISTS ix_kg_events_lib ON kg_events(library_id, event_id);
 """
 
-FTS_SCHEMA = "CREATE VIRTUAL TABLE IF NOT EXISTS kg_chunks_fts USING fts5(chunk_id UNINDEXED, text, heading_path)"
+# FTS rows are keyed by kg_chunks.rowid (fts rowid == kg_chunks rowid): deletes are O(log n) rowid lookups, never FTS scans.
+FTS_SCHEMA = "CREATE VIRTUAL TABLE IF NOT EXISTS kg_chunks_fts USING fts5(text, heading_path)"
+# Entity-name FTS (rowid == kg_entities.rowid), kept in sync by triggers so every writer (extract, refine, tests) stays correct.
+ENT_FTS_SCHEMA = "CREATE VIRTUAL TABLE IF NOT EXISTS kg_entities_fts USING fts5(name, synonyms)"
+ENT_FTS_TRIGGERS = (
+    "CREATE TRIGGER IF NOT EXISTS kg_entities_fts_ai AFTER INSERT ON kg_entities BEGIN "
+    "INSERT INTO kg_entities_fts(rowid,name,synonyms) VALUES(new.rowid, new.name || ' ' || COALESCE(new.norm_name,''), COALESCE(new.synonyms_json,'')); END",
+    "CREATE TRIGGER IF NOT EXISTS kg_entities_fts_au AFTER UPDATE OF name, norm_name, synonyms_json ON kg_entities BEGIN "
+    "DELETE FROM kg_entities_fts WHERE rowid=old.rowid; "
+    "INSERT INTO kg_entities_fts(rowid,name,synonyms) VALUES(new.rowid, new.name || ' ' || COALESCE(new.norm_name,''), COALESCE(new.synonyms_json,'')); END",
+    "CREATE TRIGGER IF NOT EXISTS kg_entities_fts_ad AFTER DELETE ON kg_entities BEGIN DELETE FROM kg_entities_fts WHERE rowid=old.rowid; END",
+)
+SCHEMA_VERSION = 6          # PRAGMA user_version: 2 = rowid-keyed FTS, 3 = kg_rejections + kg_relations.asserted_predicate/origin, 4 = kg_entities_fts + kg_versions.effective_source/title_source, 5 = kg_family_overrides, 6 = kg_queries (saved answers)
+WRITE_RETRIES = 5
+WRITE_BACKOFF = (0.2, 0.4, 0.8, 1.6, 3.0)
+_WRITE_LOCKS: Dict[Any, asyncio.Lock] = {}
+
+
+def _write_lock(db_path: Path) -> asyncio.Lock:
+    """One writer lock per (db file, event loop) so every KGStore on the same file serialises its writes."""
+    try:
+        loop_id = id(asyncio.get_running_loop())
+    except RuntimeError:
+        loop_id = 0
+    key = (str(db_path.resolve()), loop_id)
+    lock = _WRITE_LOCKS.get(key)
+    if lock is None:
+        lock = _WRITE_LOCKS[key] = asyncio.Lock()
+    return lock
+
+
+def _is_busy(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    return isinstance(exc, sqlite3.OperationalError) and ("locked" in msg or "busy" in msg)
 
 
 def new_id(prefix: str = "") -> str:
@@ -93,14 +145,16 @@ class KGStore:
 
     # ------------------------------------------------------------ connection
     @asynccontextmanager
-    async def connect(self) -> AsyncIterator[aiosqlite.Connection]:
-        """One connection with WAL + foreign keys; commits on clean exit, rolls back on error."""
+    async def connect(self, write: bool = False) -> AsyncIterator[aiosqlite.Connection]:
+        """One connection with WAL + foreign keys. Reads commit/rollback implicitly; write=True runs inside BEGIN IMMEDIATE."""
         db = await aiosqlite.connect(self.db_path, timeout=30)
         db.row_factory = aiosqlite.Row
         try:
+            await db.execute("PRAGMA busy_timeout=30000")
             await db.execute("PRAGMA journal_mode=WAL")
             await db.execute("PRAGMA foreign_keys=ON")
-            await db.execute("PRAGMA busy_timeout=30000")
+            if write:
+                await db.execute("BEGIN IMMEDIATE")
             yield db
             await db.commit()
         except BaseException:
@@ -112,30 +166,98 @@ class KGStore:
         finally:
             await db.close()
 
+    async def _write(self, fn: Callable[[aiosqlite.Connection], Awaitable[Any]]) -> Any:
+        """Run `fn(db)` as one write transaction: serialised by the single-writer lock, retried on 'locked'/'busy'."""
+        lock = _write_lock(self.db_path)
+        for attempt in range(WRITE_RETRIES + 1):
+            try:
+                async with lock:
+                    async with self.connect(write=True) as db:
+                        return await fn(db)
+            except sqlite3.OperationalError as exc:
+                if not _is_busy(exc) or attempt >= WRITE_RETRIES:
+                    raise
+                delay = WRITE_BACKOFF[min(attempt, len(WRITE_BACKOFF) - 1)]
+                log.warning("kg: write hit '%s'; retry %d/%d in %.1fs", exc, attempt + 1, WRITE_RETRIES, delay)
+                await asyncio.sleep(delay)
+
     async def init(self) -> None:
-        """Create the schema (idempotent); detect FTS5."""
+        """Create the schema (idempotent), detect FTS5, migrate the FTS layout (user_version < SCHEMA_VERSION)."""
         async with self.connect() as db:
             await db.executescript(SCHEMA)
+
+        async def migrate(db: aiosqlite.Connection) -> None:
+            cur = await db.execute("PRAGMA user_version")
+            version = (await cur.fetchone())[0]
+            fts_ok = True
             try:
-                await db.execute(FTS_SCHEMA)
+                if version >= 2:
+                    await db.execute(FTS_SCHEMA)
+                else:
+                    t0 = time.perf_counter()
+                    await db.execute("DROP TABLE IF EXISTS kg_chunks_fts")
+                    await db.execute(FTS_SCHEMA)
+                    await db.execute("INSERT INTO kg_chunks_fts(rowid,text,heading_path) SELECT rowid,text,heading_path FROM kg_chunks")
+                    cur = await db.execute("SELECT COUNT(*) FROM kg_chunks_fts")
+                    n = (await cur.fetchone())[0]
+                    log.info("kg: migrated FTS to rowid-keyed layout (v%s -> v2): %d chunk(s) indexed in %.2fs", version, n, time.perf_counter() - t0)
                 self.has_fts = True
-            except aiosqlite.Error as exc:
+            except sqlite3.OperationalError as exc:
+                if _is_busy(exc):
+                    raise
                 log.warning("kg: SQLite FTS5 unavailable (%s); falling back to LIKE search", exc)
                 self.has_fts = False
+                fts_ok = False
+            # v3: kg_rejections / kg_meta are created by SCHEMA (IF NOT EXISTS); old kg_relations lack the two new columns
+            cur = await db.execute("PRAGMA table_info(kg_relations)")
+            cols = {r[1] for r in await cur.fetchall()}
+            if "asserted_predicate" not in cols:
+                await db.execute("ALTER TABLE kg_relations ADD COLUMN asserted_predicate TEXT")
+            if "origin" not in cols:
+                await db.execute("ALTER TABLE kg_relations ADD COLUMN origin TEXT DEFAULT 'extract'")
+                log.info("kg: migrated schema v%s -> v%s (kg_rejections, kg_relations.asserted_predicate/origin)", version, SCHEMA_VERSION)
+            # v4: entity-name FTS (+ sync triggers), kg_versions.effective_source / title_source (+ best-effort backfill)
+            if fts_ok:
+                try:
+                    await db.execute(ENT_FTS_SCHEMA)
+                    for trg in ENT_FTS_TRIGGERS:
+                        await db.execute(trg)
+                    if version < 4:
+                        await db.execute("DELETE FROM kg_entities_fts")
+                        await db.execute("INSERT INTO kg_entities_fts(rowid,name,synonyms) SELECT rowid, name || ' ' || COALESCE(norm_name,''), COALESCE(synonyms_json,'') FROM kg_entities")
+                except sqlite3.OperationalError as exc:
+                    if _is_busy(exc):
+                        raise
+                    log.warning("kg: entity FTS unavailable (%s)", exc)
+            cur = await db.execute("PRAGMA table_info(kg_versions)")
+            vcols = {r[1] for r in await cur.fetchall()}
+            for col in ("effective_source", "title_source"):
+                if col not in vcols:
+                    await db.execute(f"ALTER TABLE kg_versions ADD COLUMN {col} TEXT")
+            await _backfill_versions(db)
+            await _retitle_versions(db)
+            if fts_ok and version < SCHEMA_VERSION:
+                log.info("kg: migrated schema v%s -> v%s (entity FTS, effective_source, title_source, kg_family_overrides, kg_queries)", version, SCHEMA_VERSION)
+                await db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+
+        await self._write(migrate)
         self._inited = True
 
     # ------------------------------------------------------------ generic helpers
     async def execute(self, sql: str, params: Sequence[Any] = ()) -> int:
-        async with self.connect() as db:
+        async def op(db: aiosqlite.Connection) -> int:
             cur = await db.execute(sql, tuple(params))
             return cur.lastrowid or 0
+        return await self._write(op)
 
     async def executemany(self, sql: str, rows: Iterable[Sequence[Any]]) -> None:
         rows = [tuple(r) for r in rows]
         if not rows:
             return
-        async with self.connect() as db:
+
+        async def op(db: aiosqlite.Connection) -> None:
             await db.executemany(sql, rows)
+        await self._write(op)
 
     async def fetchall(self, sql: str, params: Sequence[Any] = ()) -> List[Dict[str, Any]]:
         async with self.connect() as db:
@@ -270,14 +392,16 @@ class KGStore:
     # ------------------------------------------------------------ content
     async def purge_version_content(self, version_id: str) -> None:
         """Remove sections, chunks (+FTS), mentions and relations of one version (used when its parsed text changes)."""
-        async with self.connect() as db:
+        async def op(db: aiosqlite.Connection) -> None:
             if self.has_fts:
-                await db.execute("DELETE FROM kg_chunks_fts WHERE chunk_id IN (SELECT chunk_id FROM kg_chunks WHERE version_id=?)", (version_id,))
+                await db.execute("DELETE FROM kg_chunks_fts WHERE rowid IN (SELECT rowid FROM kg_chunks WHERE version_id=?)", (version_id,))
             await db.execute("DELETE FROM kg_mentions WHERE version_id=?", (version_id,))
             await db.execute("DELETE FROM kg_relations WHERE version_id=?", (version_id,))
+            await db.execute("DELETE FROM kg_rejections WHERE version_id=?", (version_id,))
             await db.execute("DELETE FROM kg_chunks WHERE version_id=?", (version_id,))
             await db.execute("DELETE FROM kg_sections WHERE version_id=?", (version_id,))
             await db.execute("UPDATE kg_versions SET extracted_with=NULL WHERE version_id=?", (version_id,))
+        await self._write(op)
 
     async def insert_sections(self, rows: List[Dict[str, Any]]) -> None:
         await self.executemany(
@@ -286,24 +410,36 @@ class KGStore:
               r["char_start"], r.get("page")) for r in rows])
 
     async def insert_chunks(self, rows: List[Dict[str, Any]]) -> None:
-        """Insert chunks and their FTS rows atomically (idempotent on chunk_id)."""
+        """Upsert chunks (rowid preserved) and re-index their FTS rows by rowid, in one transaction (idempotent on chunk_id)."""
         if not rows:
             return
-        async with self.connect() as db:
-            for r in rows:
-                await db.execute(
-                    "INSERT OR REPLACE INTO kg_chunks(chunk_id,version_id,library_id,section_id,ordinal,heading_path,text,char_start,char_end,page,embedded) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,0)",
-                    (r["chunk_id"], r["version_id"], r["library_id"], r.get("section_id"), r["ordinal"], r["heading_path"], r["text"],
-                     r["char_start"], r["char_end"], r.get("page")))
-                if self.has_fts:
-                    await db.execute("DELETE FROM kg_chunks_fts WHERE chunk_id=?", (r["chunk_id"],))
-                    await db.execute("INSERT INTO kg_chunks_fts(chunk_id,text,heading_path) VALUES(?,?,?)", (r["chunk_id"], r["text"], r["heading_path"]))
+        params = [(r["chunk_id"], r["version_id"], r["library_id"], r.get("section_id"), r["ordinal"], r["heading_path"], r["text"],
+                   r["char_start"], r["char_end"], r.get("page")) for r in rows]
+
+        async def op(db: aiosqlite.Connection) -> None:
+            await db.executemany(
+                "INSERT INTO kg_chunks(chunk_id,version_id,library_id,section_id,ordinal,heading_path,text,char_start,char_end,page,embedded) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,0) ON CONFLICT(chunk_id) DO UPDATE SET version_id=excluded.version_id, library_id=excluded.library_id, "
+                "section_id=excluded.section_id, ordinal=excluded.ordinal, heading_path=excluded.heading_path, text=excluded.text, "
+                "char_start=excluded.char_start, char_end=excluded.char_end, page=excluded.page, embedded=0", params)
+            if not self.has_fts:
+                return
+            ids = [p[0] for p in params]
+            fts_rows: List[tuple] = []
+            for i in range(0, len(ids), 500):
+                part = ids[i:i + 500]
+                cur = await db.execute(
+                    f"SELECT rowid, text, heading_path FROM kg_chunks WHERE chunk_id IN ({','.join('?' * len(part))})", part)
+                fts_rows.extend((r[0], r[1], r[2]) for r in await cur.fetchall())
+            await db.executemany("DELETE FROM kg_chunks_fts WHERE rowid=?", [(r[0],) for r in fts_rows])
+            await db.executemany("INSERT INTO kg_chunks_fts(rowid,text,heading_path) VALUES(?,?,?)", fts_rows)
+        await self._write(op)
 
     async def sync_relation_validity(self, library_id: str) -> None:
         """Relations of versions that are no longer Active get valid_to (tombstoned, never deleted); reactivated ones are reopened."""
         now = utc_now()
-        async with self.connect() as db:
+
+        async def op(db: aiosqlite.Connection) -> None:
             await db.execute(
                 "UPDATE kg_relations SET valid_to=COALESCE((SELECT COALESCE(v.effective_to, v.valid_to) FROM kg_versions v WHERE v.version_id=kg_relations.version_id), ?) "
                 "WHERE library_id=? AND valid_to IS NULL AND version_id IN "
@@ -312,6 +448,61 @@ class KGStore:
             await db.execute(
                 "UPDATE kg_relations SET valid_to=NULL WHERE library_id=? AND valid_to IS NOT NULL AND version_id IN "
                 "(SELECT version_id FROM kg_versions WHERE library_id=? AND status IN ('Active','Draft'))", (library_id, library_id))
+        await self._write(op)
+
+    async def class_counts(self, library_id: str, limit: int = 20) -> Tuple[List[Dict[str, Any]], float]:
+        """([{class, count}] top `limit` by entity count, share of entities whose class is the root 'Entity' / unknown (0..1))."""
+        rows = await self.fetchall("SELECT COALESCE(NULLIF(class_name,''),'Entity') AS c, COUNT(*) AS n FROM kg_entities WHERE library_id=? GROUP BY c ORDER BY n DESC, c LIMIT ?",
+                                   (library_id, limit))
+        total = int(await self.scalar("SELECT COUNT(*) FROM kg_entities WHERE library_id=?", (library_id,)))
+        root = int(await self.scalar("SELECT COUNT(*) FROM kg_entities WHERE library_id=? AND (class_name IS NULL OR class_name IN ('','Entity'))", (library_id,)))
+        return [{"class": r["c"], "count": r["n"]} for r in rows], (round(root / total, 4) if total else 0.0)
+
+    # ------------------------------------------------------------ saved queries (history)
+    async def library_state(self, library_id: str) -> Dict[str, Any]:
+        """Fingerprint of the library's content used to flag saved answers as stale."""
+        row = await self.get_ontology_row(library_id)
+        run = await self.fetchone("SELECT run_id FROM kg_runs WHERE library_id=? AND state='COMPLETED' ORDER BY started_at DESC, rowid DESC LIMIT 1", (library_id,))
+        return {"ontology_version": row["version"] if row else None, "last_completed_run_id": run["run_id"] if run else None,
+                "versions_count": await self.scalar("SELECT COUNT(*) FROM kg_versions WHERE library_id=?", (library_id,)),
+                "chunks_count": await self.scalar("SELECT COUNT(*) FROM kg_chunks WHERE library_id=?", (library_id,))}
+
+    async def save_query(self, library_id: str, question: str, result: Dict[str, Any], *, as_of: Optional[str] = None, runner: str = "", model: str = "",
+                         fingerprint: str = "", state: Optional[Dict[str, Any]] = None, duration_ms: int = 0, origin: str = "kg", keep: int = 200) -> str:
+        """Insert one answer and trim the library's history to the newest `keep` rows (0 = unlimited). Returns query_id."""
+        qid = new_id("q_")
+        row = (qid, library_id, question, as_of or "", runner or "", model or "", utc_now(), json.dumps(result, default=str), fingerprint or "",
+               json.dumps(state or {}), int(duration_ms or 0), origin if origin in ("kg", "chat") else "kg")
+
+        async def op(db: aiosqlite.Connection) -> None:
+            await db.execute("INSERT INTO kg_queries(query_id,library_id,question,as_of,runner,model,created_at,result_json,context_fingerprint,library_state_json,"
+                             "duration_ms,origin) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", row)
+            if keep and keep > 0:
+                await db.execute("DELETE FROM kg_queries WHERE library_id=? AND query_id NOT IN (SELECT query_id FROM kg_queries WHERE library_id=? "
+                                 "ORDER BY created_at DESC, rowid DESC LIMIT ?)", (library_id, library_id, keep))
+        await self._write(op)
+        return qid
+
+    async def list_queries(self, library_id: str, limit: int = 20) -> List[Dict[str, Any]]:
+        """Newest first, WITHOUT result_json. Rows carry library_state (dict)."""
+        rows = await self.fetchall("SELECT query_id,library_id,question,as_of,runner,model,created_at,context_fingerprint,library_state_json,duration_ms,origin "
+                                   "FROM kg_queries WHERE library_id=? ORDER BY created_at DESC, rowid DESC LIMIT ?", (library_id, max(1, int(limit))))
+        for r in rows:
+            r["library_state"] = _loads(r.pop("library_state_json", None), {})
+        return rows
+
+    async def get_query(self, query_id: str) -> Optional[Dict[str, Any]]:
+        row = await self.fetchone("SELECT * FROM kg_queries WHERE query_id=?", (query_id,))
+        if row:
+            row["result"] = _loads(row.pop("result_json", None), {})
+            row["library_state"] = _loads(row.pop("library_state_json", None), {})
+        return row
+
+    async def delete_query(self, query_id: str) -> bool:
+        async def op(db: aiosqlite.Connection) -> bool:
+            cur = await db.execute("DELETE FROM kg_queries WHERE query_id=?", (query_id,))
+            return cur.rowcount > 0
+        return bool(await self._write(op))
 
     async def counts(self, library_id: str) -> Dict[str, Any]:
         out: Dict[str, Any] = {}
@@ -325,7 +516,70 @@ class KGStore:
         out["chunks_embedded"] = await self.scalar("SELECT COUNT(*) FROM kg_chunks WHERE library_id=? AND embedded=1", (library_id,))
         out["entities"] = await self.scalar("SELECT COUNT(*) FROM kg_entities WHERE library_id=?", (library_id,))
         out["relations"] = await self.scalar("SELECT COUNT(*) FROM kg_relations WHERE library_id=?", (library_id,))
+        out["relations_fallback"] = await self.scalar("SELECT COUNT(*) FROM kg_relations WHERE library_id=? AND origin='fallback'", (library_id,))
+        rows = await self.fetchall("SELECT status, COUNT(*) n FROM kg_rejections WHERE library_id=? GROUP BY status", (library_id,))
+        out["rejections_by_status"] = {r["status"]: r["n"] for r in rows}
+        out["rejections"] = sum(out["rejections_by_status"].values())
         return out
+
+
+async def _backfill_versions(db: aiosqlite.Connection) -> None:
+    """Idempotent: rows without effective_source / title_source get them (best effort, no re-parse)."""
+    from services.kg.titles import pick_title
+    cur = await db.execute("SELECT version_id, meta_json, published_date, effective_from, ingested_at FROM kg_versions WHERE effective_source IS NULL")
+    ups = []
+    for r in await cur.fetchall():
+        meta = _loads(r[1], {}) or {}
+        eff, ing = (r[3] or "")[:10], (r[4] or "")[:10]
+        if meta.get("effective_source"):
+            src = meta["effective_source"]
+        elif meta.get("effective_date"):
+            src = "document"
+        elif r[2] and eff == (r[2] or "")[:10]:
+            src = "published"
+        elif eff and eff == ing:
+            src = "ingested"
+        elif meta.get("mtime") and eff and _mtime_day(meta["mtime"]) == eff:
+            src = "mtime"
+        else:
+            src = "document"
+        ups.append((src, r[0]))
+    if ups:
+        await db.executemany("UPDATE kg_versions SET effective_source=? WHERE version_id=?", ups)
+    cur = await db.execute("SELECT version_id, rel_path, title, filetype FROM kg_versions WHERE title_source IS NULL")
+    tups = []
+    for r in await cur.fetchall():
+        title, src = pick_title(r[2] or "", r[1] or "", r[3] or "")
+        tups.append((title, src, r[0]))
+    if tups:
+        await db.executemany("UPDATE kg_versions SET title=?, title_source=? WHERE version_id=?", tups)
+
+
+async def _retitle_versions(db: aiosqlite.Connection) -> None:
+    """Once per titles algorithm version: 'document' titles that are now judged generic / truncated are replaced by the file-name title."""
+    from services.kg.titles import TITLES_ALGO_VERSION, pick_title
+    cur = await db.execute("SELECT value FROM kg_meta WHERE key='titles_algo'")
+    row = await cur.fetchone()
+    if row and str(row[0]) == str(TITLES_ALGO_VERSION):
+        return
+    cur = await db.execute("SELECT version_id, rel_path, title, filetype FROM kg_versions WHERE title_source IS NULL OR title_source='document'")
+    ups = []
+    for r in await cur.fetchall():
+        title, src = pick_title(r[2] or "", r[1] or "", r[3] or "")
+        if src == "filename" and title != (r[2] or ""):
+            ups.append((title, src, r[0]))
+    if ups:
+        await db.executemany("UPDATE kg_versions SET title=?, title_source=? WHERE version_id=?", ups)
+        log.info("kg: re-titled %d version(s) with generic / truncated titles (titles algo v%s)", len(ups), TITLES_ALGO_VERSION)
+    await db.execute("INSERT OR REPLACE INTO kg_meta(key,value) VALUES('titles_algo',?)", (str(TITLES_ALGO_VERSION),))
+
+
+def _mtime_day(mtime: Any) -> str:
+    try:
+        from datetime import datetime, timezone
+        return datetime.fromtimestamp(float(mtime), timezone.utc).strftime("%Y-%m-%d")
+    except (TypeError, ValueError, OSError, OverflowError):
+        return ""
 
 
 def _loads(raw: Any, default: Any) -> Any:

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 log = logging.getLogger("coderag.kg.vectors")
 
@@ -20,8 +20,9 @@ def vector_path_for(version_id: str) -> str:
 class VectorIndex:
     """Async facade over VectorStoreService; the service is created lazily on first use."""
 
-    def __init__(self, service: Any = None) -> None:
+    def __init__(self, service: Any = None, min_relevance: float = 0.0) -> None:
         self._service = service
+        self.min_relevance = float(min_relevance or 0.0)      # 0 = off
         self._failed = False
 
     def _svc(self) -> Any:
@@ -55,17 +56,36 @@ class VectorIndex:
         await asyncio.to_thread(svc.embed_and_persist_chunks, repo_id_for(library_id), docs)
         return len(docs)
 
-    async def search(self, library_id: str, query: str, k: int = 20) -> List[str]:
-        """Ranked chunk ids (best first); [] when unavailable or failing."""
+    async def search_scored(self, library_id: str, query: str, k: int = 20) -> List[Tuple[str, Optional[float]]]:
+        """[(chunk_id, relevance)] best first. relevance is in [0, 1] (higher = more similar) or None when the store cannot score. [] when unavailable or failing.
+        Hits below `min_relevance` (when > 0) are dropped."""
         svc = self._svc()
         if svc is None:
             return []
+        rid = repo_id_for(library_id)
         try:
-            docs = await asyncio.to_thread(svc.similarity_search, repo_id_for(library_id), query, k)
+            fn = getattr(svc, "similarity_search_with_score", None)
+            if callable(fn):
+                pairs = await asyncio.to_thread(fn, rid, query, k)
+            else:
+                pairs = [(d, None) for d in await asyncio.to_thread(svc.similarity_search, rid, query, k)]
         except Exception as exc:  # noqa: BLE001
             log.warning("kg: vector search failed: %s", exc)
             return []
-        return [d.metadata.get("chunk_id") for d in docs if d.metadata.get("chunk_id")]
+        out: List[Tuple[str, Optional[float]]] = []
+        for d, sc in pairs:
+            cid = d.metadata.get("chunk_id")
+            if not cid:
+                continue
+            sc = None if sc is None else round(float(sc), 4)
+            if sc is not None and self.min_relevance > 0 and sc < self.min_relevance:
+                continue
+            out.append((cid, sc))
+        return out
+
+    async def search(self, library_id: str, query: str, k: int = 20) -> List[str]:
+        """Ranked chunk ids (best first); [] when unavailable or failing."""
+        return [cid for cid, _ in await self.search_scored(library_id, query, k)]
 
     async def delete_version(self, library_id: str, version_id: str) -> None:
         svc = self._svc()

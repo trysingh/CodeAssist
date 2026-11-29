@@ -72,13 +72,13 @@ class Neo4jSync:
             out.append((f"UNWIND $rows AS r MERGE (n:Entity:{_label(cls)} {{id:r.id}}) SET n.library_id=$lib, n.name=r.name, n.description=r.description, n.synonyms=r.synonyms_json", rows))
         men = await s.fetchall("SELECT entity_id, chunk_id FROM kg_mentions m JOIN kg_entities e USING(entity_id) WHERE e.library_id=?", (library_id,))
         out.append(("UNWIND $rows AS r MATCH (e:Entity {id:r.entity_id}), (c:Chunk {id:r.chunk_id}) MERGE (e)-[:MENTIONED_IN]->(c)", men))
-        rel = await s.fetchall("SELECT rel_id id, subj_id, obj_id, predicate, version_id, chunk_id, confidence, valid_from, valid_to FROM kg_relations WHERE library_id=?", (library_id,))
+        rel = await s.fetchall("SELECT rel_id id, subj_id, obj_id, predicate, version_id, chunk_id, confidence, valid_from, valid_to, asserted_predicate, origin FROM kg_relations WHERE library_id=?", (library_id,))
         by_pred: Dict[str, List[Dict[str, Any]]] = {}
         for r in rel:
             by_pred.setdefault(r["predicate"], []).append(r)
         for pred, rows in by_pred.items():
             out.append((f"UNWIND $rows AS r MATCH (a:Entity {{id:r.subj_id}}), (b:Entity {{id:r.obj_id}}) MERGE (a)-[x:{_label(pred)} {{id:r.id}}]->(b) "
-                        "SET x.version_id=r.version_id, x.chunk_id=r.chunk_id, x.confidence=r.confidence, x.valid_from=r.valid_from, x.valid_to=r.valid_to", rows))
+                        "SET x.version_id=r.version_id, x.chunk_id=r.chunk_id, x.confidence=r.confidence, x.valid_from=r.valid_from, x.valid_to=r.valid_to, x.asserted_predicate=r.asserted_predicate, x.origin=r.origin", rows))
         return [(q, rows) for q, rows in out if rows]
 
     async def sync(self, library_id: str, progress: Any = None) -> Dict[str, Any]:

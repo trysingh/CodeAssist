@@ -5,11 +5,14 @@ import asyncio
 import json
 import logging
 import re
+import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from services.kg.config import KGSettings, utc_now
 from services.kg.lineage import stable_id
+from services.kg.llm import LLMFailure
 from services.kg.ontology import CORE_CLASS_NAMES, Ontology, singular
+from services.kg.rejections import REJ_INSERT_IGNORE, REL_INSERT_REPLACE, entity_rej_id, fallback_row, rej_row, relation_rej_id
 
 log = logging.getLogger("coderag.kg.extract")
 
@@ -20,6 +23,7 @@ Return ONLY JSON: {{"entities":[{{"name":"","class":"","synonyms":[],"descriptio
 "chunk" is the passage number where the fact appears. subject/object must be entity names listed in "entities".
 
 ALLOWED CLASSES: {classes}
+Never use the root class "Entity" or a generic word as a class; pick the most specific allowed class, otherwise leave the entity out.
 ALLOWED RELATIONS (name: domain -> range): {relations}
 
 PASSAGES
@@ -33,6 +37,35 @@ def norm_name(s: str) -> str:
     if ws:
         ws[-1] = singular(ws[-1])
     return " ".join(ws)
+
+
+def relation_fits(ont: Ontology, predicate: str, prop: Any, subject_class: Optional[str], object_class: Optional[str]) -> bool:
+    """The one ontology check for a relation: known property, known endpoint classes, subject is_a domain and object is_a range (RELATED_TO accepts any)."""
+    if prop is None or not subject_class or not object_class:
+        return False
+    if predicate == "RELATED_TO":
+        return True
+    return ont.is_a(subject_class, prop.domain) and ont.is_a(object_class, prop.range)
+
+
+def extractable_classes(ont: Ontology) -> Dict[str, Any]:
+    """Domain classes an extraction may use: not deprecated and not the core layer, including the root 'Entity' (an entity of that class carries no information)."""
+    return {c.name: c for c in ont.classes if not c.deprecated and c.name not in CORE_CLASS_NAMES}
+
+
+def class_lookup(classes: Dict[str, Any]) -> Dict[str, str]:
+    """norm_name(class name / label / synonym) -> class name."""
+    out: Dict[str, str] = {}
+    for c in classes.values():
+        out[norm_name(c.name)] = c.name
+        out[norm_name(c.label or c.name)] = c.name
+        for s in c.synonyms:
+            out.setdefault(norm_name(s), c.name)
+    return out
+
+
+def extractable_relations(ont: Ontology) -> Dict[str, Any]:
+    return {p.name: p for p in ont.object_properties if not p.deprecated and p.name not in ("HAS_VERSION", "SUPERSEDES", "HAS_SECTION", "HAS_CHUNK", "MENTIONED_IN")}
 
 
 def pick_chunks(chunks: List[Dict[str, Any]], limit: int) -> List[Dict[str, Any]]:
@@ -64,18 +97,15 @@ class SchemaExtractor:
         vid = version["version_id"]
         rows = await self.store.fetchall("SELECT chunk_id, text FROM kg_chunks WHERE version_id=? ORDER BY ordinal", (vid,))
         rows = pick_chunks(rows, self.cfg.extract_max_chunks_per_doc)
-        classes = {c.name: c for c in ont.classes if not c.deprecated and c.name not in CORE_CLASS_NAMES[:-1]}
-        class_by_key = {}
-        for c in classes.values():
-            class_by_key[norm_name(c.name)] = c.name
-            class_by_key[norm_name(c.label or c.name)] = c.name
-            for s in c.synonyms:
-                class_by_key.setdefault(norm_name(s), c.name)
-        rels = {p.name: p for p in ont.object_properties if not p.deprecated and p.name not in ("HAS_VERSION", "SUPERSEDES", "HAS_SECTION", "HAS_CHUNK", "MENTIONED_IN")}
+        classes = extractable_classes(ont)
+        class_by_key = class_lookup(classes)
+        rels = extractable_relations(ont)
         await self.store.execute("DELETE FROM kg_mentions WHERE version_id=?", (vid,))
         await self.store.execute("DELETE FROM kg_relations WHERE version_id=?", (vid,))
+        await self.store.execute("DELETE FROM kg_rejections WHERE version_id=?", (vid,))
         batches = [rows[i:i + 5] for i in range(0, len(rows), 5)]
-        stats = {"entities": 0, "relations": 0, "rejected": 0, "mentions": 0, "llm_ok": 0}
+        stats = {"entities": 0, "relations": 0, "rejected": 0, "mentions": 0, "llm_ok": 0, "self_loops": 0}
+        t_start = time.time()
 
         async def one(batch: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
             passages = "\n\n".join(f"[{i + 1}] {r['text'][:1200]}" for i, r in enumerate(batch))
@@ -86,7 +116,8 @@ class SchemaExtractor:
 
         results = await asyncio.gather(*(one(b) for b in batches)) if batches else []
         if batches and not any(isinstance(r, dict) for r in results):
-            raise RuntimeError("all extraction LLM calls failed")
+            err = self.llm.recent_error(t_start) if hasattr(self.llm, "recent_error") else None
+            raise LLMFailure(err["kind"], err["message"]) if err else RuntimeError("all extraction LLM calls failed")
         for batch, res in zip(batches, results):
             if not isinstance(res, dict):
                 continue
@@ -110,6 +141,8 @@ class SchemaExtractor:
         vid = version["version_id"]
         local: Dict[str, Tuple[str, str]] = {}          # norm name -> (entity_id, class)
         mentions: List[Tuple[str, str, str]] = []
+        rejections: List[Tuple[Any, ...]] = []
+        now = utc_now()
         for e in res.get("entities") or []:
             if not isinstance(e, dict):
                 continue
@@ -118,6 +151,15 @@ class SchemaExtractor:
             if not name or cls is None or cls not in classes:
                 stats["rejected"] += 1
                 await self._log("warn", "rejected", f"entity '{name}' with unknown class '{e.get('class')}'", {"version_id": vid})
+                proposed = str(e.get("class") or "").strip()
+                if name and proposed:
+                    idx = e.get("chunk")
+                    ch = batch[idx - 1] if isinstance(idx, int) and 1 <= idx <= len(batch) else next((r for r in batch if name.lower() in r["text"].lower()), batch[0])
+                    syns = [str(x) for x in (e.get("synonyms") or []) if isinstance(x, str)]
+                    rejections.append(rej_row(library_id, entity_rej_id(library_id, name, proposed, vid), vid, ch["chunk_id"], "entity", subject_name=name,
+                                              proposed_class=proposed, reason="root_class" if norm_name(proposed) == "entity" else "unknown_class",
+                                              ontology_version=ont.version, created_at=now,
+                                              resolution={"entity": {"description": str(e.get("description") or "")[:500], "synonyms": syns[:10]}}))
                 continue
             key = norm_name(name)
             syns = [str(s) for s in (e.get("synonyms") or []) if isinstance(s, str) and norm_name(str(s)) != key]
@@ -149,28 +191,44 @@ class SchemaExtractor:
             if not isinstance(r, dict):
                 continue
             pred = str(r.get("predicate") or "").strip().upper().replace(" ", "_")
-            s_ent, o_ent = local.get(norm_name(str(r.get("subject") or ""))), local.get(norm_name(str(r.get("object") or "")))
-            prop = rels.get(pred)
-            ok = prop is not None and s_ent is not None and o_ent is not None
-            if ok and pred != "RELATED_TO":
-                ok = ont.is_a(s_ent[1], prop.domain) and ont.is_a(o_ent[1], prop.range)
-            if not ok:
-                stats["rejected"] += 1
-                await self._log("warn", "rejected", f"relation {r.get('subject')} -{pred}-> {r.get('object')} violates the ontology", {"version_id": vid})
+            s_key, o_key = norm_name(str(r.get("subject") or "")), norm_name(str(r.get("object") or ""))
+            s_ent, o_ent = local.get(s_key), local.get(o_key)
+            if (s_key and s_key == o_key) or (s_ent and o_ent and s_ent[0] == o_ent[0]):   # X -P-> X: dropped silently (counted), not a rejection
+                stats["self_loops"] = stats.get("self_loops", 0) + 1
                 continue
+            prop = rels.get(pred)
+            ok = relation_fits(ont, pred, prop, s_ent[1] if s_ent else None, o_ent[1] if o_ent else None)
             idx = r.get("chunk")
             ch = batch[idx - 1] if isinstance(idx, int) and 1 <= idx <= len(batch) else batch[0]
             try:
                 conf = float(r.get("confidence", 0.7))
             except (TypeError, ValueError):
                 conf = 0.7
+            conf = max(0.0, min(1.0, conf))
+            if not ok:
+                stats["rejected"] += 1
+                await self._log("warn", "rejected", f"relation {r.get('subject')} -{pred}-> {r.get('object')} violates the ontology", {"version_id": vid})
+                sname, oname = str(r.get("subject") or "").strip(), str(r.get("object") or "").strip()
+                if sname and oname and pred:
+                    reason = "unknown_predicate" if prop is None else ("unknown_endpoint" if s_ent is None or o_ent is None else "domain_range")
+                    status = "pending"
+                    rej = rej_row(library_id, relation_rej_id(library_id, sname, pred, oname, vid), vid, ch["chunk_id"], "relation", subject_name=sname,
+                                  subject_entity_id=s_ent[0] if s_ent else None, subject_class=s_ent[1] if s_ent else None, predicate=pred, object_name=oname,
+                                  object_entity_id=o_ent[0] if o_ent else None, object_class=o_ent[1] if o_ent else None, confidence=conf, reason=reason,
+                                  ontology_version=ont.version, status=status, created_at=now)
+                    if self.cfg.rejected_as_related_to and s_ent and o_ent and s_ent[0] != o_ent[0]:
+                        rej = rej[:16] + ("fallback",) + rej[17:]
+                        rel_rows.append(fallback_row({"library_id": library_id, "subject_entity_id": s_ent[0], "object_entity_id": o_ent[0], "version_id": vid,
+                                                      "predicate": pred, "chunk_id": ch["chunk_id"], "confidence": conf}, version.get("effective_from") or utc_now()[:10]))
+                    rejections.append(rej)
+                continue
             rid = "rel_" + stable_id(library_id, s_ent[0], pred, o_ent[0], vid)
-            rel_rows.append((rid, library_id, s_ent[0], pred, o_ent[0], vid, ch["chunk_id"], max(0.0, min(1.0, conf)),
-                             version.get("effective_from") or utc_now()[:10], None))
+            rel_rows.append((rid, library_id, s_ent[0], pred, o_ent[0], vid, ch["chunk_id"], conf,
+                             version.get("effective_from") or utc_now()[:10], None, None, "extract"))
             mentions.append((s_ent[0], ch["chunk_id"], vid))
             mentions.append((o_ent[0], ch["chunk_id"], vid))
         await self.store.executemany("INSERT OR IGNORE INTO kg_mentions(entity_id,chunk_id,version_id) VALUES(?,?,?)", mentions)
-        await self.store.executemany("INSERT OR REPLACE INTO kg_relations(rel_id,library_id,subj_id,predicate,obj_id,version_id,chunk_id,confidence,valid_from,valid_to) "
-                                     "VALUES(?,?,?,?,?,?,?,?,?,?)", rel_rows)
-        stats["relations"] += len(rel_rows)
+        await self.store.executemany(REL_INSERT_REPLACE, rel_rows)
+        await self.store.executemany(REJ_INSERT_IGNORE, rejections)
+        stats["relations"] += sum(1 for r in rel_rows if r[-1] == "extract")
         stats["mentions"] += len(set(mentions))

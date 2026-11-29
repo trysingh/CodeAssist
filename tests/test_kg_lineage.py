@@ -66,3 +66,63 @@ def test_deprecated_tombstone_and_duplicates():
     assert up["c"]["status"] == "Tombstoned" and up["c"]["valid_to"]
     assert up["d"]["status"] == "Duplicate" and up["d"]["duplicate_of"] == "a"
     assert up["a"]["status"] == "Active"
+
+
+# ------------------------------------------------------------------ family over-merge regression
+def _doc(name, d="d", sig=None, fam=None, mtime=1):
+    return {"doc_id": f"{d}/{name}", "normalized_title": L.normalize_title(name), "dir": d, "minhash": sig, "family_id": fam, "mtime": mtime}
+
+
+def _fams(*names, d="d"):
+    docs = [_doc(n, d, mtime=i) for i, n in enumerate(names)]
+    return [L.assign_families(docs, salt="lib")[x["doc_id"]] for x in docs]
+
+
+def test_numbers_are_identity_not_versions():
+    a, b = _fams("Doc_100_v1.md", "Doc_101_v1.md")
+    assert a != b
+    a, b = _fams("2.1 ACID Properties.docx", "2.2 ACID Properties.docx")
+    assert a != b
+    a, b = _fams("4.1 Migrations.docx", "4.2 Migrations.docx", "5.0.7 Distributed Tracing.docx")[:2]
+    assert a != b
+
+
+def test_version_and_date_noise_still_merges():
+    a, b = _fams("Leave_Policy_v1.docx", "leave policy v2 (final).pdf")
+    assert a == b
+    a, b = _fams("Travel Allowance 2024-03-01.html", "Travel-Allowance-2025-06-01.html")
+    assert a == b
+
+
+def test_no_transitive_chaining():
+    names = [f"a{i}.md" for i in range(1, 51)]
+    assert len(set(_fams(*names))) == 50
+    names = [f"Doc_{i}_v{v}.md" for i in range(400) for v in (1, 2)]
+    assert len(set(_fams(*names))) == 400
+
+
+def test_renamed_copy_merges_but_numbered_boilerplate_does_not():
+    text = " ".join(f"clause{i} applies to employees number{i * 3}" for i in range(300))
+    sig = L.minhash_signature(L.shingles(text))
+    docs = [_doc("Alpha Handbook.md", "x", sig), _doc("Completely Renamed.md", "y", sig)]
+    fam = L.assign_families(docs, salt="lib")
+    assert fam["x/Alpha Handbook.md"] == fam["y/Completely Renamed.md"]
+    boiler = " ".join(f"standard boilerplate sentence {i} about governance" for i in range(300))
+    s1 = L.minhash_signature(L.shingles(boiler + " " + " ".join(f"unique one {i} apple" for i in range(33))))
+    s2 = L.minhash_signature(L.shingles(boiler + " " + " ".join(f"unique two {i} pear" for i in range(33))))
+    assert 0.8 <= L.jaccard_est(s1, s2) < 0.95
+    docs = [_doc("2.1 Controls.md", "x", s1), _doc("2.2 Controls.md", "y", s2)]
+    fam = L.assign_families(docs, salt="lib")
+    assert fam["x/2.1 Controls.md"] != fam["y/2.2 Controls.md"]
+    docs = [_doc("Controls.md", "x", s1), _doc("Other Name.md", "y", s2)]      # no numbers -> normal threshold
+    fam = L.assign_families(docs, salt="lib")
+    assert fam["x/Controls.md"] == fam["y/Other Name.md"]
+
+
+def test_remap_keeps_majority_ids_and_reports_splits():
+    new = {"a": "n1", "b": "n1", "c": "n1", "d": "n2", "e": "n3"}
+    old = {"a": "F", "b": "F", "c": "F", "d": "F", "e": "F"}
+    final, splits = L.remap_families(new, old, salt="s")
+    assert final["a"] == final["b"] == final["c"] == "F"
+    assert len({final["d"], final["e"], "F"}) == 3
+    assert len(splits) == 1 and splits[0]["old"] == "F" and len(splits[0]["new"]) == 3

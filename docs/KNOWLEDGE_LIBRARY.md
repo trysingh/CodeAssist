@@ -11,11 +11,11 @@ The module is additive: `services/kg/*`, `views/kg_routes.py`, `templates/kg.htm
 ```
  folder ──watchdog(debounce)──┐        reconcile every KG_RECONCILE_INTERVAL_S
                               v
- SCAN ─> PARSE ─> LINEAGE ─> CHUNK ─> INDEX ─> ONTOLOGY ─> EXTRACT ─> GRAPH_SYNC
- CDC     parsers   families   section   FTS5 +   mine terms   schema-    Neo4j
- size/   + vision  versions   aware     vectors  LLM induce   guided     (optional)
- mtime   OCR       status                (opt.)  validate     entities
- sha256            tombstones                    version      relations
+ SCAN ─> PARSE ─> LINEAGE ─> CHUNK ─> INDEX ─> ONTOLOGY ─> EXTRACT ─> REFINE ─> GRAPH_SYNC
+ CDC     parsers   families   section   FTS5 +   mine terms   schema-    rejections  Neo4j
+ size/   + vision  versions   aware     vectors  LLM induce   guided     -> ontology (optional)
+ mtime   OCR       status                (opt.)  validate     entities   refinement
+ sha256            tombstones                    version      relations  + replay
    |        |         |          |         |         |            |
    v        v         v          v         v         v            v
  kg_files kg_versions kg_families kg_chunks(+fts) kg_ontology_versions kg_entities kg_relations kg_mentions
@@ -52,9 +52,11 @@ With the LLM disabled there is nothing to extract, so a published (heuristic) on
 | Lineage and hashing | `lineage.py`: `content_hash` (bytes), `text_hash` (normalised text), MinHash of word shingles |
 | Semantic chunking | `chunker.py`: never crosses section borders, paragraph then sentence splits, heading path per chunk, deterministic ids |
 | Temporal tagging | `effective_from/to`, `published_date`, `valid_from/valid_to`, extracted from "Effective", "Last updated", file names, metadata |
+| Family grouping rules | Identical normalised titles always merge (any folder). Otherwise, in one folder, titles merge only if their numeric token sequences are identical (section numbers like `2.1` vs `2.2` are identity, not versions; version tokens, dates and "final/draft" are already stripped) and the text part (numbers removed) has similarity >= `ENGINE_KG_FAMILY_TITLE_THRESHOLD`, measured against the cluster's first (leader) title, so there is no transitive chaining. Near-duplicate content (MinHash LSH) merges at `ENGINE_KG_NEAR_DUP_THRESHOLD`, or at >= 0.95 when both titles carry different numbers. |
+| Family re-grouping | Grouping rules carry a lineage version (`lineage_version` in the library's `settings_json`). After upgrading, the next run (even incremental) re-groups families automatically, once; every `mode=full` run does it too. Old family ids are kept where a new group holds the majority of an old family, others get new ids, statuses are re-resolved (Superseded may revert to Active, relation validity is reopened), and each split emits a `family_split` event plus a summary. |
 | Status lifecycle | Active, Superseded, Draft, Deprecated, Tombstoned, Duplicate (`lineage.resolve_family`) |
 | Idempotent ingestion | deterministic ids (`ver_`, `sec_`, chunk sha1), upserts, unchanged files skipped; a second run is a no-op |
-| Schema-guided extraction | `extract.py`: LLM JSON constrained to ontology class and property names; unknown types are rejected and logged |
+| Schema-guided extraction | `extract.py`: LLM JSON constrained to ontology class and property names; rejected items are logged **and persisted** in `kg_rejections` (see Rejections and REFINE) |
 | Entity resolution | canonical key `(class, normalised name)` plus synonym match; entity id is a stable hash |
 | Provenance (MENTIONED_IN) | `kg_mentions(entity, chunk, version)`; every relation also stores its `chunk_id` and `version_id` |
 | Lexical vs domain graph | lexical: Family / Version / Section / Chunk (+ SUPERSEDES); domain: induced classes, entities, relations |
@@ -80,6 +82,41 @@ Induction: mine candidate terms (headings, Title-Case n-grams, ACRONYMS, "X is a
 proposals in batches of 5 -> consolidate (plural/synonym/difflib merge, support counts, drop singletons unless the sample is small) -> validate
 (cycles, dangling references, naming, core layer untouched, depth <= 6) -> version bump (new = MINOR, description/synonym change = PATCH, removal/rename = MAJOR on full rebuild only)
 -> publish. Without an LLM a **heuristic** ontology is built from mined terms (`stats.mode = "heuristic"`).
+
+## Rejections and REFINE
+
+EXTRACT rejects relations whose subject/object classes do not fit the property's domain/range (or whose predicate / endpoints are unknown) and entities with an
+unknown class. Instead of only logging them, every rejection is stored in `kg_rejections` (`kind` relation|entity, names, entity ids and classes when known,
+`predicate`, `proposed_class`, `chunk_id`, `confidence`, `reason`, `ontology_version`, `source` extract|event_import). The id is deterministic
+(`rej_` + hash of library, kind, names, predicate, version), so re-imports and re-extractions are idempotent; re-extracting a version replaces its rejections.
+
+**Lifecycle (`status`)**: `pending` (stored) -> `fallback` (a `RELATED_TO` edge exists: `kg_relations.origin='fallback'`, `asserted_predicate=<original predicate>`,
+confidence x0.5; only when `ENGINE_KG_REJECTED_AS_RELATED_TO` is on and both entities exist) -> `applied` (the ontology was refined and the fact is now a real
+relation with `origin='refine'`, or the entity was created; the fallback edge is deleted) | `review` (needs a human: invalid proposal, unresolvable) | `dismissed` (UI/API; the fallback edge is deleted).
+Query graph expansion ranks fallback neighbours at half weight and shows `-RELATED_TO-> ... (asserted: MEASURES; fallback, weight x0.5)` in the trace.
+
+**Backfill**: rejections logged before this table existed are imported once per library from `kg_events` (`rejected` events; names containing ` -` are handled by
+anchoring on ` -UPPER_SNAKE-> `), flagged in `kg_meta` (`rejections_backfilled:<library>`). Entities are resolved by normalized name (preferring one mentioned in that
+version), `chunk_id` = a chunk mentioning both entities, else the subject's, else NULL; `confidence` 0.5; `source='event_import'`; unresolvable relations stay with NULL ids
+in `review` (and are retried by replay). It runs on service start (after the schema migration to `user_version` 3) and again on the first REFINE if it did not complete.
+
+**REFINE stage** (after EXTRACT, before GRAPH_SYNC; SKIPPED when there are no `pending`/`fallback` rejections; `services/kg/refine.py`):
+1. replay the current ontology over the open rejections (same `is_a` domain/range check as EXTRACT, `extract.relation_fits`);
+2. group relation rejections by `(predicate, subject_class, object_class)` and entity rejections by normalized proposed class; `support` = rows, `docs` = distinct families;
+3. patterns with `support >= ENGINE_KG_REFINE_MIN_SUPPORT` and `docs >= ENGINE_KG_REFINE_MIN_DOCS` get a proposal: **deterministic** - widen the property's domain/range to the
+   lowest common ancestor of the current bound and the offending class when that is not the root `Entity`; otherwise (LLM enabled) one constrained JSON call per batch of
+   <= 8 patterns choosing `widen_to_existing_class`, `new_parent_class`, `new_subproperty` or `keep_fallback` (entities: `map_to_existing_class`, `new_class`, `keep_fallback`), with
+   evidence sentences from the chunks. Entity patterns without an LLM become a new class under `Entity`. Choices are validated strictly (existing classes, names, coverage of the offending
+   classes, never `Entity`, exactly one option); `keep_fallback` is remembered so the pattern is not asked again;
+4. proposals are applied one by one to a copy of the latest ontology and checked with `ontology.validate`; fatal issues discard that proposal (its rows -> `review`, event `refine_review`);
+   the accepted ones are published as one **MINOR** version whose `diff_json` has a `refinements` list (pattern, support, docs, action, evidence `rej_ids`); events `refine_proposal`, `refine_applied`;
+5. replay again with the new ontology (no LLM): passing relations are inserted (original chunk, confidence and validity), fallback edges removed, entity rejections create the entity + mention;
+   unresolved rows of eligible patterns -> `review`; below-threshold rows stay `pending`/`fallback`.
+
+REFINE is idempotent: a second run finds nothing to change and makes no LLM call. A `mode=full` run rebuilds the ontology from scratch and drops refinements; extraction then re-creates the rejections.
+
+**Applying this to a library with a run in progress**: let the run finish (the old code only logged rejections), deploy, restart. Startup migrates the DB to `user_version` 3 and backfills the
+rejection events into `kg_rejections` (with fallback edges). Then press "Refine now" / `POST .../refine`, or just let the next run do it (REFINE runs after EXTRACT).
 
 ## Vision-LLM OCR
 
@@ -109,6 +146,9 @@ Settings live in the central `config/settings.py` (`EngineSettings.kg_*`). The c
 | `ENGINE_KG_ENABLE_LLM` | true | false = heuristic ontology, no extraction, extractive answers |
 | `ENGINE_KG_OCR_ENABLED` | true | vision-LLM OCR of images and scanned PDF pages |
 | `ENGINE_KG_OCR_MAX_PDF_PAGES` | 20 | scanned pages OCRed per PDF |
+| `ENGINE_KG_REJECTED_AS_RELATED_TO` | true | keep a rejected relation (both entities known) as a `RELATED_TO` fallback edge (weight x0.5) until it is applied properly |
+| `ENGINE_KG_REFINE_MIN_SUPPORT` | 5 | REFINE: rejections per pattern before the ontology is changed |
+| `ENGINE_KG_REFINE_MIN_DOCS` | 3 | REFINE: distinct document families per pattern |
 
 ## API
 
@@ -121,6 +161,8 @@ Settings live in the central `config/settings.py` (`EngineSettings.kg_*`). The c
 | `GET .../{id}/estimate`, `GET .../{id}/events?after=&limit=&level=` | ETA model, event polling |
 | `GET .../{id}/ontology?format=json\|ttl\|jsonld\|cypher\|shacl&version=`, `GET .../ontology/versions` | ontology |
 | `GET .../{id}/families` | family -> ordered versions with status |
+| `POST .../{id}/refine` | run only REFINE (+ GRAPH_SYNC when Neo4j is configured); coalesced into a follow-up run if a run is active |
+| `GET .../{id}/rejections?status=&limit=`, `GET .../{id}/rejections/summary`, `POST .../{id}/rejections/{rej_id}/dismiss` | rejections (status pending\|fallback\|applied\|review\|dismissed), patterns with support / docs / status, dismiss (drops the fallback edge); library status counts carry `rejections_by_status` |
 | `POST .../{id}/query` `{question, as_of}` | `{answer, route, citations, trace}` |
 | `POST .../{id}/neo4j/sync` | push to Neo4j (`{"status":"skipped"}` when not configured) |
 
@@ -136,7 +178,7 @@ Settings live in the central `config/settings.py` (`EngineSettings.kg_*`). The c
 `kg_meter` keeps, per stage, cumulative items / bytes / seconds / LLM calls and **EWMA** (alpha 0.3) of seconds per item and LLM latency. `estimate` reports per stage
 `{pending_items, rate, eta_s, basis}`; `basis` is `measured` once the stage has run, else `default`. Defaults: parse 2 MB/s of text, PDFs 1.5 s per 50 KB, embeddings 0.15 s/chunk,
 LLM 6 s/call (replaced by one cached "Reply OK" round trip when the LLM is reachable), vision OCR 12 s/image. LLM stages: `ceil(chunks / 5) * latency / KG_MAX_LLM_CONCURRENCY`.
-Vision OCR is reported as its own `PARSE_OCR` line under PARSE. `ready_for_inference_eta_s` sums the stages up to EXTRACT; `total_eta_s` adds GRAPH_SYNC when Neo4j is configured.
+Vision OCR is reported as its own `PARSE_OCR` line under PARSE. `ready_for_inference_eta_s` sums the stages up to REFINE; `total_eta_s` adds GRAPH_SYNC when Neo4j is configured.
 Pending work comes from the running jobs, or from a size/mtime diff of the folder when idle. The response also carries `cpu_count` and free RAM (if `psutil` is installed).
 
 ## Troubleshooting
@@ -147,6 +189,9 @@ Pending work comes from the running jobs, or from a size/mtime diff of the folde
 - **A file keeps failing**: see the `item_failed` event and `kg_files.error`; it is retried when the file changes or on a full run.
 - **Neo4j "skipped"**: set `KG_NEO4J_URI` and `pip install neo4j`; the reason is returned by the sync endpoint.
 - **Run stuck after a crash**: on startup runs left RUNNING are marked FAILED ("interrupted by restart") and an incremental run is enqueued.
+- **`database is locked` (stage failed in CHUNK/PARSE)**: caused by many short-lived connections writing at once while the old FTS table (`chunk_id UNINDEXED`) made every chunk insert delete via a full FTS scan, so write transactions ran long and exceeded the 30 s busy timeout. Fixed: FTS rows are keyed by `kg_chunks.rowid` (schema v2, `PRAGMA user_version`; old DBs are rebuilt automatically on startup, logged by `coderag.kg.store`), all writes go through one per-database-file writer lock with `BEGIN IMMEDIATE` and batched `executemany`, locked/busy errors are retried 5x (0.2-3 s backoff, warning logged), and job/progress/task/event bookkeeping writes are best-effort and never fail a stage. If it still appears, check for another process holding the DB (antivirus/backup/sync tools on the storage folder, a second app instance).
+- **Where is the DB?** `<storage_dir>/knowledge_library.db`. `storage_dir` is `ENGINE_STORAGE_DIR` if set, otherwise `.engine_storage` under `PROJECT_ROOT`, which resolves to `config/.engine_storage` on the affected install. Set `ENGINE_STORAGE_DIR` to pin it (use a local disk, not a network/synced folder).
+- **Re-running after a failed stage**: just start a new run. SCAN skips unchanged files, PARSE/LINEAGE find nothing new, and CHUNK only processes versions that have no chunks yet, so work resumes from the failed stage.
 - **Watcher misses events** (network drives): the reconcile loop catches them within `KG_RECONCILE_INTERVAL_S`.
 
 ## Tests

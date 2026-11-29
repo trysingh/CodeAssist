@@ -124,10 +124,8 @@ t('fmtDuration', () => {
   assert.equal(A.fmtDuration(null), '');
 });
 
-/* Markdown renderer (first block of app.js, DOM-free): Delivery notes callout + XSS safety */
-const appSrc = readFileSync(path.join(root, 'static/js/app.js'), 'utf8');
-const renderSrc = appSrc.slice(0, appSrc.indexOf('/* ================= State & helpers'));
-const Render = new Function(renderSrc + '; return Render;')();
+/* Markdown renderer (static/js/render.js, shared with /kg; DOM-free): Delivery notes callout + XSS safety */
+const Render = require(path.join(root, 'static/js/render.js'));
 
 t('Delivery notes render as a callout; body untouched', () => {
   const md = 'Answer **text**.\n\n```py\nx = 1\n```\n\n### Delivery notes\n**Assumptions:**\n- uses sqlite\n**Unverified:**\n- <script>alert(1)</script>';

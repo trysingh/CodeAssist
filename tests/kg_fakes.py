@@ -55,7 +55,12 @@ class FakeLLM(LLMClient):
 
 def make_service(llm=None, **cfg_kw):
     cfg = KGSettings(db_name=f"kg_test_{uuid.uuid4().hex[:8]}.db", enable_vectors=False, reconcile_interval_s=0, **cfg_kw)
-    return KnowledgeLibraryService(cfg=cfg, llm=llm if llm is not None else FakeLLM(), vector=None)
+    svc = KnowledgeLibraryService(cfg=cfg, llm=llm if llm is not None else FakeLLM(), vector=None)
+
+    async def _complete(system, user, model, runner):      # the answer step goes through the fake LLM (prompt recorded as 'TASK: ANSWER ...')
+        return await svc.llm.text("TASK: ANSWER\n" + system + "\n\n" + user, "KG_ANSWER")
+    svc.answer_complete = _complete
+    return svc
 
 
 def write(root: Path, rel: str, text: str, mtime=None):
