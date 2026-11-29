@@ -4,8 +4,6 @@ import os
 import uuid
 from pathlib import Path
 
-os.environ.setdefault("KG_ENABLE_VECTORS", "0")
-
 from services.kg.config import KGSettings
 from services.kg.llm import LLMClient
 from services.kg.service import KnowledgeLibraryService

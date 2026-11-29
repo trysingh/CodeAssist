@@ -378,6 +378,26 @@ class EngineSettings(BaseSettings):
     tts_base_url: str = Field(default="", validation_alias=AliasChoices("ENGINE_TTS_BASE_URL", "TTS_BASE_URL"))            # "" = ollama_base_url
     tts_voice: str = Field(default="", validation_alias=AliasChoices("ENGINE_TTS_VOICE", "TTS_VOICE"))
 
+    # --- Knowledge Library (services/kg) ---
+    # Canonical env names ENGINE_KG_*; the legacy KG_* names stay accepted. services.kg.config.KGSettings reads these at instantiation.
+    kg_db_name: str = Field(default="knowledge_library.db", validation_alias=AliasChoices("ENGINE_KG_DB_NAME", "KG_DB_NAME"))   # SQLite file under storage_dir
+    kg_max_parse_workers: int = Field(default=4, validation_alias=AliasChoices("ENGINE_KG_MAX_PARSE_WORKERS", "KG_MAX_PARSE_WORKERS"))   # parallel parse / hash workers
+    kg_max_llm_concurrency: int = Field(default=2, validation_alias=AliasChoices("ENGINE_KG_MAX_LLM_CONCURRENCY", "KG_MAX_LLM_CONCURRENCY"))   # concurrent LLM and vision calls
+    kg_ontology_sample_chunks: int = Field(default=40, validation_alias=AliasChoices("ENGINE_KG_ONTOLOGY_SAMPLE_CHUNKS", "KG_ONTOLOGY_SAMPLE_CHUNKS"))
+    kg_extract_max_chunks_per_doc: int = Field(default=25, validation_alias=AliasChoices("ENGINE_KG_EXTRACT_MAX_CHUNKS_PER_DOC", "KG_EXTRACT_MAX_CHUNKS_PER_DOC"))
+    kg_near_dup_threshold: float = Field(default=0.80, validation_alias=AliasChoices("ENGINE_KG_NEAR_DUP_THRESHOLD", "KG_NEAR_DUP_THRESHOLD"))   # estimated shingle Jaccard
+    kg_family_title_threshold: float = Field(default=0.85, validation_alias=AliasChoices("ENGINE_KG_FAMILY_TITLE_THRESHOLD", "KG_FAMILY_TITLE_THRESHOLD"))   # difflib ratio of normalized titles
+    kg_watch_debounce_s: float = Field(default=3.0, validation_alias=AliasChoices("ENGINE_KG_WATCH_DEBOUNCE_S", "KG_WATCH_DEBOUNCE_S"))
+    kg_reconcile_interval_s: float = Field(default=300.0, validation_alias=AliasChoices("ENGINE_KG_RECONCILE_INTERVAL_S", "KG_RECONCILE_INTERVAL_S"))   # 0 = off
+    kg_neo4j_uri: str = Field(default="", validation_alias=AliasChoices("ENGINE_KG_NEO4J_URI", "KG_NEO4J_URI"))   # empty = Neo4j projection disabled
+    kg_neo4j_user: str = Field(default="neo4j", validation_alias=AliasChoices("ENGINE_KG_NEO4J_USER", "KG_NEO4J_USER"))
+    kg_neo4j_password: str = Field(default="", validation_alias=AliasChoices("ENGINE_KG_NEO4J_PASSWORD", "KG_NEO4J_PASSWORD"))
+    kg_neo4j_database: str = Field(default="neo4j", validation_alias=AliasChoices("ENGINE_KG_NEO4J_DATABASE", "KG_NEO4J_DATABASE"))
+    kg_enable_vectors: bool = Field(default=True, validation_alias=AliasChoices("ENGINE_KG_ENABLE_VECTORS", "KG_ENABLE_VECTORS"))
+    kg_enable_llm: bool = Field(default=True, validation_alias=AliasChoices("ENGINE_KG_ENABLE_LLM", "KG_ENABLE_LLM"))
+    kg_ocr_enabled: bool = Field(default=True, validation_alias=AliasChoices("ENGINE_KG_OCR_ENABLED", "KG_OCR_ENABLED"))   # vision-LLM OCR of images / scanned PDF pages
+    kg_ocr_max_pdf_pages: int = Field(default=20, validation_alias=AliasChoices("ENGINE_KG_OCR_MAX_PDF_PAGES", "KG_OCR_MAX_PDF_PAGES"))
+
     # ENGINE_IGNORE_DOTENV=1 (set by tests/conftest.py): do not read .env, so a developer's real keys / runner never leak into tests
     model_config = SettingsConfigDict(env_prefix="ENGINE_", env_file=None if os.getenv("ENGINE_IGNORE_DOTENV") else ".env",
                                       extra="ignore")

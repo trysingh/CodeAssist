@@ -91,22 +91,24 @@ If the runner has no vision capability or `KG_OCR_ENABLED=0`, the file is skippe
 
 ## Configuration
 
+Settings live in the central `config/settings.py` (`EngineSettings.kg_*`). The canonical names are `ENGINE_KG_*`; the legacy `KG_*` names are still accepted as aliases (`ENGINE_KG_*` wins if both are set). They are also read from `.env`, except when `ENGINE_IGNORE_DOTENV` is set (as in the tests), which now applies to the Knowledge Library too. `services.kg.config.KGSettings` reads these values when instantiated; constructor keyword arguments override them.
+
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `KG_DB_NAME` | `knowledge_library.db` | SQLite file under the engine storage dir |
-| `KG_MAX_PARSE_WORKERS` | 4 | parallel parse / hash workers |
-| `KG_MAX_LLM_CONCURRENCY` | 2 | concurrent LLM and vision calls |
-| `KG_ONTOLOGY_SAMPLE_CHUNKS` | 40 | chunks sampled for induction |
-| `KG_EXTRACT_MAX_CHUNKS_PER_DOC` | 25 | chunks per version sent to extraction |
-| `KG_NEAR_DUP_THRESHOLD` | 0.80 | estimated shingle Jaccard for same family |
-| `KG_FAMILY_TITLE_THRESHOLD` | 0.85 | normalised title similarity for same family |
-| `KG_WATCH_DEBOUNCE_S` | 3.0 | quiet period before a watcher-triggered run |
-| `KG_RECONCILE_INTERVAL_S` | 300 | periodic disk-vs-index check (0 = off) |
-| `KG_NEO4J_URI` / `_USER` / `_PASSWORD` / `_DATABASE` | empty / neo4j / empty / neo4j | optional Neo4j projection |
-| `KG_ENABLE_VECTORS` | true | embed chunks into Chroma (FTS + graph work without) |
-| `KG_ENABLE_LLM` | true | false = heuristic ontology, no extraction, extractive answers |
-| `KG_OCR_ENABLED` | true | vision-LLM OCR of images and scanned PDF pages |
-| `KG_OCR_MAX_PDF_PAGES` | 20 | scanned pages OCRed per PDF |
+| `ENGINE_KG_DB_NAME` | `knowledge_library.db` | SQLite file under the engine storage dir |
+| `ENGINE_KG_MAX_PARSE_WORKERS` | 4 | parallel parse / hash workers |
+| `ENGINE_KG_MAX_LLM_CONCURRENCY` | 2 | concurrent LLM and vision calls |
+| `ENGINE_KG_ONTOLOGY_SAMPLE_CHUNKS` | 40 | chunks sampled for induction |
+| `ENGINE_KG_EXTRACT_MAX_CHUNKS_PER_DOC` | 25 | chunks per version sent to extraction |
+| `ENGINE_KG_NEAR_DUP_THRESHOLD` | 0.80 | estimated shingle Jaccard for same family |
+| `ENGINE_KG_FAMILY_TITLE_THRESHOLD` | 0.85 | normalised title similarity for same family |
+| `ENGINE_KG_WATCH_DEBOUNCE_S` | 3.0 | quiet period before a watcher-triggered run |
+| `ENGINE_KG_RECONCILE_INTERVAL_S` | 300 | periodic disk-vs-index check (0 = off) |
+| `ENGINE_KG_NEO4J_URI` / `_USER` / `_PASSWORD` / `_DATABASE` | empty / neo4j / empty / neo4j | optional Neo4j projection |
+| `ENGINE_KG_ENABLE_VECTORS` | true | embed chunks into Chroma (FTS + graph work without) |
+| `ENGINE_KG_ENABLE_LLM` | true | false = heuristic ontology, no extraction, extractive answers |
+| `ENGINE_KG_OCR_ENABLED` | true | vision-LLM OCR of images and scanned PDF pages |
+| `ENGINE_KG_OCR_MAX_PDF_PAGES` | 20 | scanned pages OCRed per PDF |
 
 ## API
 

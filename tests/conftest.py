@@ -33,6 +33,7 @@ os.environ["ENGINE_WATCH_ON_INGEST"] = "false"         # no file-system observer
 # ---- runners: tests never read the developer's .env and never reach a real provider. ENGINE_* names win over the plain aliases
 # (LLM_RUNNER, GEMINI_API_KEY, ...) a shell may export. Runner tests opt in with monkeypatch.setattr(settings, ...).
 os.environ["ENGINE_IGNORE_DOTENV"] = "1"
+os.environ["ENGINE_KG_ENABLE_VECTORS"] = "false"      # Knowledge Library tests run without Chroma
 os.environ["ENGINE_LLM_RUNNER"] = "ollama"
 os.environ["ENGINE_EMBEDDING_RUNNER"] = "ollama"
 os.environ["ENGINE_TOKEN_MODE"] = "normal"
