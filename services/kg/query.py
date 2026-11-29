@@ -452,7 +452,7 @@ class KGQueryEngine:
         by_id: Dict[str, Dict[str, Any]] = {a["entity_id"]: {"name": a["name"]} for a in anchors}
         direct = [a["entity_id"] for a in anchors]
         dset = set(direct)
-        trace["anchors"] = [{k: a[k] for k in ("name", "class", "match", "match_quality", "specificity", "score") if k in a} | ({"hub_factor": a["hub_factor"]} if "hub_factor" in a else {})
+        trace["anchors"] = [{k: a[k] for k in ("entity_id", "name", "class", "match", "match_quality", "specificity", "score") if k in a} | ({"hub_factor": a["hub_factor"]} if "hub_factor" in a else {})
                             for a in anchors]
         trace["rejected_anchors"] = rejected
         trace["why_empty"] = why
@@ -513,6 +513,7 @@ class KGQueryEngine:
             order = {e: i for i, e in enumerate(ranked)}
             ranked = list(direct) + sorted((e for e in ranked if e not in dset), key=lambda e: (-score.get(e, 0.0), order[e]))
         trace["entities"] = [by_id[i]["name"] for i in ranked[:20] if i in by_id]
+        trace["entity_ids"] = [i for i in ranked[:30] if i in by_id]            # ids parallel to the names (anchors first): the evidence graph needs no fuzzy re-resolution
         cw = await self._mention_chunk_weights(ranked[:40], ew)
         graph_ids, gscores, dropped = await self._rerank_graph(question, cw)
         trace["graph_dropped"], trace["graph_scores"] = dropped, gscores
@@ -761,7 +762,7 @@ class KGQueryEngine:
         trace = {"fts": leg_rows([c for c, _ in fts], {c: -sc for c, sc in fts}), "vector": leg_rows(vec_ids, vec_scores), "graph": leg_rows(graph_ids, gtrace.get("graph_scores")),
                  "fused": [{"sid": ci["sid"], "chunk_id": ci["chunk_id"], "rrf_score": ci["score"], "sources": ci["sources"]} for ci in citations],
                  "anchors": gtrace.get("anchors", []), "rejected_anchors": gtrace.get("rejected_anchors", []), "rrf_weights": weights,
-                 "graph_dropped": gtrace.get("graph_dropped", 0), "graph_entities": gtrace["entities"][:10], "graph_triples": gtrace["triples"][:25],
+                 "graph_dropped": gtrace.get("graph_dropped", 0), "graph_entities": gtrace["entities"][:10], "graph_entity_ids": gtrace.get("entity_ids", []), "graph_triples": gtrace["triples"][:25],
                  "graph_why_empty": gtrace.get("why_empty") or "", "ontology_classes": gtrace.get("class_matches", []),
                  "filtered_out_superseded": filtered_out, "aggregate": agg, "timings_ms": timings}
         if repo_ids:
@@ -835,6 +836,6 @@ class KGQueryEngine:
         else:
             answer = (summary + "\n\n" if summary else "") + head + "\n" + det
         cits = [{"sid": f"S{i}", "chunk_id": None, "doc": v["title"], "version": v["version_label"], "status": v["status"], "effective_from": v["effective_from"],
-                 "effective_to": v["effective_to"], "path": v["rel_path"], "heading": "", "score": 1.0} for i, v in enumerate((a, b), start=1)]
+                 "effective_to": v["effective_to"], "path": v["rel_path"], "heading": "", "score": 1.0, "version_id": v["version_id"]} for i, v in enumerate((a, b), start=1)]
         trace["diff"] = {"family": best["title"], "from": a["version_id"], "to": b["version_id"], "changes": changes}
         return {"answer": answer, "citations": cits, "trace": trace, "diff": {"from": a["version_label"], "to": b["version_label"], "changes": changes}}

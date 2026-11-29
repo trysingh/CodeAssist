@@ -1456,8 +1456,51 @@ function kgMetaHtml(kg, query) {
     if (!kg || !kg.library_id) return '';
     const href = `/kg?library=${encodeURIComponent(kg.library_id)}&q=${encodeURIComponent(query || '')}#ask`;
     const fp = kg.fingerprint ? `<span class="font-mono" title="sha1 of the library context sent to the model. The same value on the /kg page means the same context.">context ${esc(kg.fingerprint)}</span>` : '';
-    return `<a href="${esc(href)}" target="_blank" rel="noopener" class="hover:text-slate-900 dark:hover:text-slate-200 underline">Open in Knowledge Library</a>${fp}`;
+    const graph = kg.query_id ? `<button type="button" data-kg-graph="${esc(kg.query_id)}" data-kg-lib="${esc(kg.library_id)}" class="hover:text-slate-900 dark:hover:text-slate-200 underline" title="Evidence graph of this answer">View graph</button>` : '';
+    return `<a href="${esc(href)}" target="_blank" rel="noopener" class="hover:text-slate-900 dark:hover:text-slate-200 underline">Open in Knowledge Library</a>${graph}${fp}`;
 }
+
+/* ================= Knowledge graph modal: cytoscape + kg_graph.js are fetched on first click, never on page load ================= */
+const kgScriptCache = {};
+function loadScriptOnce(src) {
+    if (!kgScriptCache[src]) kgScriptCache[src] = new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = src; s.onload = resolve; s.onerror = () => { delete kgScriptCache[src]; reject(new Error('could not load ' + src)); };
+        document.head.appendChild(s);
+    });
+    return kgScriptCache[src];
+}
+let kgGraphApi = null;
+function closeKgGraph() {
+    if (kgGraphApi) { kgGraphApi.destroy(); kgGraphApi = null; }
+    $('kg-graph-modal').classList.add('hidden');
+}
+async function openKgGraph(queryId, libraryId) {
+    const modal = $('kg-graph-modal'), box = $('kg-graph-box'), foot = $('kg-graph-foot');
+    modal.classList.remove('hidden'); box.textContent = 'Loading graph...'; foot.textContent = ''; $('kg-graph-mode').textContent = '';
+    try {
+        await loadScriptOnce('/static/js/cytoscape.min.js');
+        await loadScriptOnce('/static/js/kg_graph.js?v=1');
+        const res = await fetch(`/api/v1/kg/queries/${encodeURIComponent(queryId)}/graph`);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const view = await res.json();
+        if (modal.classList.contains('hidden')) return;           // closed while loading
+        if (kgGraphApi) kgGraphApi.destroy();
+        $('kg-graph-mode').textContent = view.mode && view.mode !== 'none' ? `(${view.mode}${view.stats ? `, ${view.stats.nodes} nodes, ${view.stats.edges} edges` : ''})` : '';
+        kgGraphApi = window.KGGraph.mount(box, view, {
+            height: 460, theme: document.documentElement.classList.contains('dark') ? 'dark' : 'light', onExpand: window.KGGraph.neighborsFetcher(libraryId),
+            onNodeSelect: n => { foot.textContent = n.sids && n.sids.length ? `${n.label}: cited as ${n.sids.join(', ')}` : n.label; },
+        });
+    } catch (err) {
+        box.textContent = 'Could not load the graph: ' + (err && err.message ? err.message : err);
+    }
+}
+document.addEventListener('click', e => {
+    const b = e.target.closest && e.target.closest('[data-kg-graph]');
+    if (b) { e.preventDefault(); openKgGraph(b.getAttribute('data-kg-graph'), b.getAttribute('data-kg-lib')); return; }
+    if (e.target.id === 'kg-graph-modal' || (e.target.closest && e.target.closest('#kg-graph-close'))) closeKgGraph();
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('kg-graph-modal').classList.contains('hidden')) closeKgGraph(); });
 
 /* ================= Knowledge Library capability badge ================= */
 const KG_COLORS = { full: 'text-emerald-600 dark:text-emerald-400', graph: 'text-teal-600 dark:text-teal-400', semantic: 'text-blue-600 dark:text-blue-400', lexical: 'text-amber-600 dark:text-amber-400' };

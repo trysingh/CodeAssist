@@ -71,7 +71,7 @@ class AnswerContext:
 
     def to_state(self) -> Dict[str, Any]:
         """JSON-safe form for the LangGraph state of the home chat (the retrieval trace is cut down to what the chat shows)."""
-        keep = ("fts", "vector", "graph", "filtered_out_superseded", "rrf_weights", "anchors", "rejected_anchors")
+        keep = ("fts", "vector", "graph", "filtered_out_superseded", "rrf_weights", "anchors", "rejected_anchors", "graph_entities", "graph_entity_ids", "graph_why_empty")
         return {"unified": True, "library_id": self.library_id, "library_name": self.library_name, "blocks": self.blocks, "graph_facts": self.graph_facts,
                 "route": self.route, "citations": self.citations, "diff_summary": self.diff_summary, "extra": self.extra, "timings": self.timings, "binding": self.binding,
                 "superseded_paths": list(self.superseded_paths), "filtered_out": self.filtered_out,
@@ -234,7 +234,8 @@ async def save_chat_turn(ctx: AnswerContext, question: str, text: str, *, model:
         md = describe_model(model, runner)
         out = {"answer": text, "citations": ctx.citations, "trace": ctx.trace, "route": ctx.route,
                "sources": sorted({s_ for c in ctx.citations for s_ in c.get("sources") or []}), "graph_facts": ctx.graph_facts,
-               "context_fingerprint": ctx.fingerprint, "context_chars": len(ctx.rendered), "model": md}
+               "context_fingerprint": ctx.fingerprint, "context_chars": len(ctx.rendered), "model": md,
+               "graph_view": await service.graph_view_for(ctx.library_id, ctx.trace, ctx.citations, ctx.route)}
         return await service.save_query(ctx.library_id, question, out, as_of=(ctx.route or {}).get("as_of"), runner=md.get("runner", runner),
                                         model=md.get("model", model), fingerprint=ctx.fingerprint, duration_ms=duration_ms, origin="chat")
     except Exception:  # noqa: BLE001

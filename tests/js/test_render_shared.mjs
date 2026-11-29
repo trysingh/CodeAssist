@@ -59,6 +59,25 @@ t('delivery notes become a collapsible details block', () => {
   assert.match(h, /<details class='delivery-notes' open>/); assert.match(h, /assumed/);
   assert.equal(Render.findDeliveryNotes('```\n### Delivery notes\n```'), null);
 });
+t('blockquote: consecutive > lines, one nested level, escaped', () => {
+  const h = Render.renderMarkdown('> quoted **bold**\n> second <b>\n\nafter');
+  assert.equal((h.match(/<blockquote/g) || []).length, 1); assert.match(h, /<blockquote[^>]*>quoted <strong[^>]*>bold<\/strong><br>second &lt;b&gt;<\/blockquote>/); assert.match(h, /after/);
+  const n2 = Render.renderMarkdown('> outer\n> > inner\n> back');
+  assert.equal((n2.match(/<blockquote/g) || []).length, 2); assert.match(n2, /inner/);
+  assert.ok(!/<h2/.test(Render.renderMarkdown('> # heading')) === false);   // '> # x' stays a heading as before
+  assert.equal((Render.renderMarkdown('> a\n> > b\n> > > c').match(/<blockquote/g) || []).length, 2);   // depth limited to one nested level
+});
+t('flat lists keep the row layout; indented items become nested ul/ol', () => {
+  assert.ok(!/<ul/.test(Render.renderMarkdown('- a\n- b')));
+  const h = Render.renderMarkdown('- a\n  - b\n  - c\n    1. d\n- e');
+  assert.equal((h.match(/<ul/g) || []).length, 2); assert.equal((h.match(/<ol/g) || []).length, 1);
+  assert.match(h, /<li>a<ul[^>]*><li>b<\/li><li>c<ol[^>]*><li>d<\/li><\/ol><\/li><\/ul><\/li><li>e<\/li><\/ul>/);
+  const tab = Render.renderMarkdown('1. one\n\t- sub\n2. two');
+  assert.match(tab, /<ol[^>]*><li>one<ul[^>]*><li>sub<\/li><\/ul><\/li><li>two<\/li><\/ol>/);
+  const mixed = Render.renderMarkdown('- a\n  1. x\n  2. y\n  - z');
+  assert.match(mixed, /<ol[^>]*><li>x<\/li><li>y<\/li><\/ol><ul[^>]*><li>z<\/li><\/ul>/);
+  assert.match(Render.renderMarkdown('- <script>x</script>\n  - ok'), /&lt;script&gt;/);
+});
 t('null / empty input is safe', () => {
   assert.equal(Render.renderMarkdown(null), ''); assert.equal(Render.escapeHtml(undefined), '');
 });

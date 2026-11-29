@@ -294,6 +294,33 @@ async def get_query(query_id: str):
         raise _http(exc)
 
 
+@router.get("/api/v1/kg/queries/{query_id}/graph")
+async def query_graph(query_id: str):
+    """The evidence graph (graph_view) of a saved answer; rebuilt from its stored trace when it was saved without one."""
+    try:
+        return await get_service().query_graph(query_id)
+    except LookupError as exc:
+        raise _http(exc)
+
+
+@router.get("/api/v1/kg/libraries/{library_id}/entities/{entity_id}/neighbors")
+async def entity_neighbors(library_id: str, entity_id: str, limit: int = 25, as_of: Optional[str] = None):
+    """'Expand' of an entity node: the entity + its most related neighbours with the relations among them (valid-time filtered; latest unless as_of)."""
+    try:
+        return await get_service().entity_neighbors(library_id, entity_id, limit, as_of)
+    except (LookupError, ValueError) as exc:
+        raise _http(exc)
+
+
+@router.get("/api/v1/kg/libraries/{library_id}/ontology/graph")
+async def ontology_graph(library_id: str, version: Optional[str] = None):
+    """TBox view: classes (subClassOf edges, size = entity count) and object properties as domain -> range edges."""
+    try:
+        return await get_service().ontology_graph(library_id, version)
+    except (LookupError, ValueError) as exc:
+        raise _http(exc)
+
+
 @router.delete("/api/v1/kg/queries/{query_id}")
 async def delete_query(query_id: str):
     try:

@@ -287,6 +287,7 @@ class KnowledgeLibraryService:
                                "model": answering.describe_model(model, runner)}
         if ctx.diff:
             out["diff"] = ctx.diff.get("diff")
+        out["graph_view"] = await self.graph_view_for(library_id, trace, ctx.citations, ctx.route)
         await self.query_engine.record_query(library_id, question, out)
         md = out["model"] if isinstance(out.get("model"), dict) else {}
         out["query_id"] = await self.save_query(library_id, question, out, as_of=as_of, runner=md.get("runner") or runner, model=md.get("model") or model,
@@ -294,6 +295,34 @@ class KnowledgeLibraryService:
         out["capability"] = {"level": binding.level, "ontology_version": binding.ontology_version, "semantic_source": binding.semantic_source,
                              "ready_for_inference": binding.ready_for_inference}
         return out
+
+    # ------------------------------------------------------------------ evidence graph
+    async def graph_view_for(self, library_id: str, trace: Optional[Dict[str, Any]], citations: Optional[List[Dict[str, Any]]], route: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """graph_view of an answer (services/kg/graphview). Never raises: the graph is an add-on to the answer."""
+        try:
+            from services.kg import graphview
+            return await graphview.build_graph_view(self.store, library_id, trace, citations, route)
+        except Exception:  # noqa: BLE001
+            log.warning("kg: building the graph view failed", exc_info=True)
+            return {"mode": "none", "reason": "graph view unavailable", "nodes": [], "edges": [], "stats": {"nodes": 0, "edges": 0}}
+
+    async def query_graph(self, query_id: str) -> Dict[str, Any]:
+        """The graph of a saved answer: the stored graph_view, else rebuilt from the stored trace / citations (answers saved before graphs existed)."""
+        saved = await self.get_query(query_id)
+        res = saved["result"]
+        if isinstance(res.get("graph_view"), dict):
+            return res["graph_view"]
+        return await self.graph_view_for(saved["library_id"], res.get("trace"), res.get("citations"), res.get("route"))
+
+    async def entity_neighbors(self, library_id: str, entity_id: str, limit: int = 25, as_of: Optional[str] = None) -> Dict[str, Any]:
+        await self._lib(library_id)
+        from services.kg import graphview
+        return await graphview.neighbors_view(self.store, library_id, entity_id, limit, as_of)
+
+    async def ontology_graph(self, library_id: str, version: Optional[str] = None) -> Dict[str, Any]:
+        await self._lib(library_id)
+        from services.kg import graphview
+        return await graphview.ontology_view(self.store, library_id, version)
 
     # ------------------------------------------------------------------ saved answers (Recent questions)
     async def save_query(self, library_id: str, question: str, result: Dict[str, Any], *, as_of: Optional[str] = None, runner: str = "", model: str = "",

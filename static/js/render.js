@@ -31,10 +31,14 @@
               .replace(/([.:;!?])\s+(\*\s+\*\*)/g, "$1\n$2")
               .replace(/^\n+|\n+$/g, "");      // no spacer at the edges of a block next to a code fence
 
-          const lines = this.escapeHtml(normalized).split("\n");
+          return this._renderLines(this.escapeHtml(normalized).split("\n"), 0);
+      },
+      // Lines are already HTML-escaped. depth limits blockquote nesting to one level inside another.
+      _renderLines: function (lines, depth) {
           const out = [];
           const SPACER = "<div class='h-2'></div>";
-          const BLOCK_START = /^\s*(\||(&gt;\s*)?#{1,6}\s|[-*]\s|\d+\.\s|([-*_]){3,}\s*$)/;
+          const BLOCK_START = /^\s*(\||&gt;|#{1,6}\s|[-*]\s|\d+\.\s|([-*_]){3,}\s*$)/;
+          const LI = /^([ \t]*)([-*]|\d+\.)\s+(.*)$/;
           let inTable = false;
 
           for (let i = 0; i < lines.length; i++) {
@@ -72,15 +76,32 @@
                   continue;
               }
 
-              const ul = line.match(/^(\s*)[-*]\s+(.*)$/);
-              if (ul) {
-                  out.push(`<div class="flex items-start space-x-2 my-1.5 pl-2"><span class="text-blue-400 font-bold">•</span><div class="flex-1 min-w-0">${this.formatInline(ul[2])}</div></div>`);
+              if (/^\s*&gt;/.test(line)) {              // blockquote: consecutive '> ' lines; one nested level ('> > ')
+                  const inner = [];
+                  let j = i;
+                  while (j < lines.length && /^\s*&gt;/.test(lines[j])) { inner.push(lines[j].replace(/^\s*&gt;[ \t]?/, "")); j++; }
+                  const body = depth < 1 ? this._renderLines(inner, depth + 1) : inner.map(l => this.formatInline(l)).join("<br>");
+                  out.push("<blockquote class='border-l-4 border-slate-300 dark:border-slate-600 pl-3 my-2 text-slate-600 dark:text-slate-300'>" + body + "</blockquote>");
+                  i = j - 1;
                   continue;
               }
 
-              const ol = line.match(/^(\s*)(\d+\.)\s+(.*)$/);
-              if (ol) {
-                  out.push(`<div class="flex items-start space-x-2 my-1.5 pl-2"><span class="text-blue-400 font-mono text-xs font-bold">${ol[2]}</span><div class="flex-1 min-w-0">${this.formatInline(ol[3])}</div></div>`);
+              const li = line.match(LI);
+              if (li) {
+                  const run = [];
+                  let j = i;
+                  for (; j < lines.length; j++) {
+                      const m = lines[j].match(LI);
+                      if (!m) break;
+                      const ind = m[1].replace(/\t/g, "    ").length;
+                      run.push({ indent: ind >= 2 ? ind : 0, ordered: /\d/.test(m[2]), num: m[2], text: m[3] });
+                  }
+                  i = j - 1;
+                  if (run.some(r => r.indent > 0)) { out.push(this._renderNestedList(run)); continue; }
+                  for (const r of run) {
+                      if (!r.ordered) out.push(`<div class="flex items-start space-x-2 my-1.5 pl-2"><span class="text-blue-400 font-bold">\u2022</span><div class="flex-1 min-w-0">${this.formatInline(r.text)}</div></div>`);
+                      else out.push(`<div class="flex items-start space-x-2 my-1.5 pl-2"><span class="text-blue-400 font-mono text-xs font-bold">${r.num}</span><div class="flex-1 min-w-0">${this.formatInline(r.text)}</div></div>`);
+                  }
                   continue;
               }
 
@@ -90,6 +111,28 @@
           }
           if (inTable) out.push("</tbody></table></div>");
           return out.join("");
+      },
+      // A list block with indentation: nested <ul>/<ol> (indent of 2+ spaces or a tab opens a level; ordered and bullet items may be mixed).
+      _renderNestedList: function (items) {
+          let html = "";
+          const stack = [];
+          const open = (it) => {
+              const tag = it.ordered ? "ol" : "ul";
+              stack.push({ indent: it.indent, tag });
+              html += it.ordered ? `<ol class='list-decimal pl-6 my-1'${parseInt(it.num, 10) !== 1 ? ` start='${parseInt(it.num, 10)}'` : ""}>` : "<ul class='list-disc pl-6 my-1'>";
+          };
+          for (const it of items) {
+              const tag = it.ordered ? "ol" : "ul";
+              while (stack.length && it.indent < stack[stack.length - 1].indent) html += "</li></" + stack.pop().tag + ">";
+              const top = stack[stack.length - 1];
+              if (!top) open(it);
+              else if (it.indent > top.indent) open(it);
+              else if (top.tag === tag) html += "</li>";
+              else { html += "</li></" + stack.pop().tag + ">"; open(it); }
+              html += "<li>" + this.formatInline(it.text);
+          }
+          while (stack.length) html += "</li></" + stack.pop().tag + ">";
+          return html;
       },
       // Answers end with "### Delivery notes" (assumptions / limitations / verified / unverified / requirements):
       // rendered as a collapsible callout card. A marker inside a code fence is not a heading.

@@ -503,6 +503,18 @@
         </button>
     </nav>
 
+    <!-- Knowledge graph modal (cytoscape + kg_graph.js are loaded on first use) -->
+    <div id="kg-graph-modal" class="hidden fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="kg-graph-title">
+        <div class="bg-lightCardBg dark:bg-cardBg border border-lightCardBorder dark:border-cardBorder rounded-2xl w-full max-w-4xl p-4 shadow-2xl">
+            <div class="flex justify-between items-center mb-3 gap-3">
+                <h3 id="kg-graph-title" class="text-base font-semibold text-slate-900 dark:text-white">Knowledge graph of this answer <span id="kg-graph-mode" class="text-xs font-normal text-slate-500"></span></h3>
+                <button type="button" id="kg-graph-close" aria-label="Close graph" class="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-slate-800"><i data-lucide="x" class="w-5 h-5"></i></button>
+            </div>
+            <div id="kg-graph-box" class="min-h-[200px] text-sm text-slate-500">Loading graph...</div>
+            <div id="kg-graph-foot" class="mt-2 text-xs text-slate-500" aria-live="polite"></div>
+        </div>
+    </div>
+
     <!-- Telemetry Legend Modal -->
     <div id="telemetry-legend-modal"
         class="hidden fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
@@ -546,8 +558,8 @@
     </div>
 
     <script src="/static/js/activity.js?v=1"></script>
-    <script src="/static/js/render.js?v=1"></script>
-    <script src="/static/js/app.js?v=8"></script>
+    <script src="/static/js/render.js?v=2"></script>
+    <script src="/static/js/app.js?v=9"></script>
     <script src="/static/js/voice.js?v=1"></script>
 </body>
 

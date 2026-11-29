@@ -81,6 +81,11 @@ textarea#qText{min-height:92px;font-size:1.05rem;resize:vertical}
 .md .codeblock pre{margin:0;border:0;border-radius:0;max-height:none;padding:.7rem .8rem;font-size:.78rem;background:none}.md .codeblock pre code{border:0;background:none;padding:0;color:var(--fg);font-size:inherit}
 .md details.delivery-notes{margin:.9rem 0;border:1.5px solid var(--warn);border-radius:10px;background:#1b1706;padding:.4rem .8rem}.md details.delivery-notes>summary{color:var(--warn);font-weight:700}
 .md .delivery-notes-body{margin-top:.3rem}
+.md blockquote{margin:.5rem 0;padding:.2rem .8rem;border-left:4px solid var(--q);background:var(--soft);border-radius:0 8px 8px 0;color:var(--muted)}.md blockquote blockquote{margin:.3rem 0}
+.md ul,.md ol{margin:.25rem 0 .25rem .2rem;padding-left:1.4rem}.md ul{list-style:disc}.md ul ul{list-style:circle}.md ol{list-style:decimal}.md li{margin:.15rem 0}
+details.kgp{border:2px solid var(--line);border-radius:12px;padding:.5rem .8rem;margin-top:.8rem;background:var(--soft)}
+details.kgp>summary{display:flex;flex-wrap:wrap;gap:.3rem .8rem;align-items:center;font-weight:700;cursor:pointer}
+#cits tr[id^="cit-"]{cursor:pointer}tr.hit td{background:#0f3a4a;box-shadow:inset 3px 0 0 #22d3ee}
 a.cite{font-weight:700;text-decoration:none;border:1.5px solid var(--q);border-radius:6px;padding:0 .25rem;font-size:.85em}
 a.cite:hover{background:var(--q);color:#021019}
 tr.flash td{background:#14324a;transition:background 1s}
@@ -136,6 +141,8 @@ details.how>summary{display:flex;flex-wrap:wrap;gap:.3rem .8rem;align-items:cent
     <div id="saved" class="saved" hidden></div>
     <div id="ans" class="md"></div>
     <div class="small muted" id="routeLine" style="margin-top:.5rem"></div>
+    <details class="kgp" id="kgp" hidden><summary><span>Knowledge graph</span><span class="small muted" id="kgpLine"></span></summary><div id="kgBox" style="margin-top:.5rem"></div></details>
+    <div class="small muted" id="kgNone" style="margin-top:.5rem" hidden></div>
     <h3 class="small muted" style="margin-top:.8rem">Citations</h3>
     <div style="overflow:auto"><table id="cits"></table></div>
     <details class="how" id="how"><summary><span>How this answer was built</span><span class="small muted" id="howLine"></span></summary><div id="howBody"></div></details>
@@ -190,6 +197,7 @@ details.how>summary{display:flex;flex-wrap:wrap;gap:.3rem .8rem;align-items:cent
    <div style="flex:1 1 280px"><h3 class="small muted">Class tree (support)</h3><div id="tree" class="small"></div></div>
    <div style="flex:2 1 380px"><h3 class="small muted">Properties</h3><div style="max-height:300px;overflow:auto"><table id="props"></table></div></div></div>
   <div class="small muted" id="ontoVersions" style="margin-top:.5rem"></div>
+  <details class="kgp" id="ontoG"><summary><span>Ontology graph</span><span class="small muted" id="ontoGLine">classes, subclass edges and properties (domain to range); node size = entity count</span></summary><div id="ontoGBox" style="margin-top:.5rem"></div></details>
   <h3 class="small muted" style="margin-top:.6rem">Entity classes <span id="classShare"></span></h3>
   <div style="max-height:220px;overflow:auto"><table id="classCounts"></table></div>
  </div>
@@ -200,7 +208,9 @@ details.how>summary{display:flex;flex-wrap:wrap;gap:.3rem .8rem;align-items:cent
   <div style="max-height:240px;overflow:auto"><table id="rejReview"></table></div>
  </div>
 </section>
-<script src="/static/js/render.js?v=1"></script>
+<script src="/static/js/render.js?v=2"></script>
+<script src="/static/js/cytoscape.min.js"></script>
+<script src="/static/js/kg_graph.js?v=1"></script>
 <script>
 (function(){
 'use strict';
@@ -290,7 +300,24 @@ function copyText(text){if(navigator.clipboard&&window.isSecureContext)return na
 document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('[data-copy="code"]');if(!b)return;var cb=b.closest('.codeblock'),code=cb&&cb.querySelector('code');if(!code)return;
  copyText(code.innerText).then(function(){var lab=b.querySelector('span')||b,old=lab.textContent;lab.textContent='Copied';setTimeout(function(){lab.textContent=old;},1400);});});
 document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a.cite');if(!a)return;e.preventDefault();var row=document.getElementById('cit-'+a.getAttribute('data-sid'));
- if(row){row.scrollIntoView({block:'center',behavior:'smooth'});row.classList.add('flash');setTimeout(function(){row.classList.remove('flash');},1600);}});
+ if(row){row.scrollIntoView({block:'center',behavior:'smooth'});row.classList.add('flash');setTimeout(function(){row.classList.remove('flash');},1600);}
+ kgHighlight(a.getAttribute('data-sid'));});
+document.addEventListener('click',function(e){var tr=e.target.closest&&e.target.closest('#cits tr[id^="cit-"]');if(!tr||e.target.closest('a'))return;var sid=tr.id.slice(4);
+ if(tr.classList.contains('hit')){kgHighlight(null);}else{kgHighlight(sid);}});
+
+/* ---- evidence knowledge graph (static/js/kg_graph.js) ---- */
+function kgMarkRows(sids){Array.prototype.forEach.call(document.querySelectorAll('#cits tr.hit'),function(r){r.classList.remove('hit');});
+ (sids||[]).forEach(function(s){var r=document.getElementById('cit-'+s);if(r)r.classList.add('hit');});}
+function kgHighlight(sid){kgMarkRows(sid?[sid]:[]);if(S.kgApi){if(sid)S.kgApi.highlightSid(sid);else S.kgApi.clearHighlight();}}
+function kgReset(){if(S.kgApi){S.kgApi.destroy();S.kgApi=null;}S.kgView=null;$('kgp').hidden=true;$('kgp').open=false;$('kgNone').hidden=true;$('kgBox').innerHTML='';kgMarkRows([]);}
+function kgMount(){var d=$('kgp');if(!S.kgView||S.kgApi||!d.open||typeof KGGraph==='undefined')return;
+ S.kgApi=KGGraph.mount($('kgBox'),S.kgView,{height:420,onExpand:KGGraph.neighborsFetcher(S.lib),onNodeSelect:function(n){kgMarkRows(n.sids);
+  if(n.sid){var r=document.getElementById('cit-'+n.sid);if(r){r.scrollIntoView({block:'center',behavior:'smooth'});r.classList.add('flash');setTimeout(function(){r.classList.remove('flash');},1600);}}}});}
+function kgShow(gv){kgReset();if(!gv)return;S.kgView=gv;var d=$('kgp');
+ if(gv.mode==='none'||!(gv.nodes||[]).length){var n=$('kgNone');n.hidden=false;n.textContent='Knowledge graph: '+(gv.reason||'nothing to show for this answer.');return;}
+ var st=gv.stats||{};d.hidden=false;$('kgpLine').textContent=gv.mode+' | '+(st.nodes||0)+' nodes, '+(st.edges||0)+' edges'+(gv.reason?' | '+gv.reason:'');
+ d.open=gv.mode==='evidence';kgMount();}
+$('kgp').addEventListener('toggle',kgMount);
 
 function renderStatus(st){
  var l=st.library,c=st.counts;$('libName').textContent=l.name;S.hasChunks=(c.chunks||0)>0;if(!S.userTab&&!S.tabChosen){S.tabChosen=true;setTab(S.hasChunks?'ask':'build');}$('askEmpty').hidden=S.hasChunks;$('libPath').textContent=l.root_path+(st.watching?'  (watching)':'');
@@ -314,7 +341,11 @@ function renderStatus(st){
  var sig=[st.ontology_version,c.versions,c.entities,st.running,JSON.stringify(c.rejections_by_status||{})].join('|');if(sig!==S.sig){S.sig=sig;if(S.tab==='library'){loadOntology();loadFamilies();loadRejections();}else{S.sig='';}}
 }
 
-function loadOntology(){var id=S.lib;
+function loadOntoGraph(){var d=$('ontoG'),id=S.lib;if(!d.open||typeof KGGraph==='undefined')return;S.ontoGLib=id;S.ontoGStale=false;
+ api('/libraries/'+encodeURIComponent(id)+'/ontology/graph').then(function(g){if(id!==S.lib)return;if(S.ontoApi){S.ontoApi.destroy();S.ontoApi=null;}
+  S.ontoApi=KGGraph.mount($('ontoGBox'),g.nodes&&g.nodes.length?g:Object.assign({},g,{nodes:[]}),{height:420});}).catch(function(e){$('ontoGBox').innerHTML='<span class="bad">'+esc(e.message)+'</span>';});}
+$('ontoG').addEventListener('toggle',function(){if($('ontoG').open&&(S.ontoGStale||S.ontoGLib!==S.lib||!S.ontoApi))loadOntoGraph();});
+function loadOntology(){var id=S.lib;S.ontoGStale=true;if($('ontoG').open)loadOntoGraph();
  $('dl').innerHTML=['ttl','jsonld','cypher','shacl','json'].map(function(f){return '<a class="btn sm" download href="/api/v1/kg/libraries/'+encodeURIComponent(id)+'/ontology?format='+f+'">'+f+'</a>';}).join('');
  api('/libraries/'+encodeURIComponent(id)+'/ontology?format=json').then(function(d){var o=d.ontology,by={};o.classes.forEach(function(c){(by[c.parent||'']=by[c.parent||'']||[]).push(c);});
   function node(c){var kids=(by[c.name]||[]);return '<li><b>'+esc(c.name)+'</b> <span class="muted">('+c.support+')</span>'+(c.source==='core'?' <span class="chip">core</span>':'')+(c.deprecated?' '+chip('Deprecated'):'')+(c.synonyms.length?' <span class="muted">~ '+esc(c.synonyms.join(', '))+'</span>':'')+(kids.length?'<ul class="tree">'+kids.map(node).join('')+'</ul>':'')+'</li>';}
@@ -399,7 +430,9 @@ function showResult(r,saved){var card=$('ansCard');card.hidden=false;savedBanner
  var rt=r.route||{},tm=(r.trace&&r.trace.timings_ms)||{};
  $('routeLine').textContent='route: '+rt.kind+' / '+rt.temporal+(rt.as_of?(' ('+rt.as_of+')'):'')+(tm.total!=null?(' | '+tm.total+' ms'):'');
  $('howLine').textContent=(rt.kind||'')+' / '+(rt.temporal||'')+' | '+(r.sources||[]).join(', ')+' | '+cits.length+' passage(s)';
- $('howBody').innerHTML=howHtml(r);card.scrollIntoView({block:'nearest',behavior:'smooth'});}
+ $('howBody').innerHTML=howHtml(r);
+ if(r.graph_view){kgShow(r.graph_view);}else{kgReset();if(saved&&saved.query_id){var qid=saved.query_id;api('/queries/'+encodeURIComponent(qid)+'/graph').then(function(g){if(S.selId===qid)kgShow(g);}).catch(function(){});}}
+ card.scrollIntoView({block:'nearest',behavior:'smooth'});}
 function citRows(r){return '<tr><th>#</th><th>document</th><th>version</th><th>status</th><th>effective</th><th>source</th><th>via</th></tr>'+r.citations.map(function(c){return '<tr id="cit-'+esc(c.sid)+'"><td>['+esc(c.sid)+']</td><td>'+esc(c.doc)+'</td><td>v'+esc(c.version)+'</td><td>'+chip(c.status)+'</td><td class="small">'+esc(c.effective_label||((c.effective_from||'?')+' - '+(c.effective_to||'present')))+'</td><td class="mono small">'+esc(c.path)+(c.heading?('#'+esc(c.heading)):'')+'</td><td class="small">'+esc((c.sources||[]).join(', '))+'</td></tr>';}).join('');}
 function howHtml(r){var t=r.trace||{},rt=r.route||{},cap=r.capability||{},h='';
  h+='<div class="small"><b>Route</b>: '+esc(rt.kind)+' / '+esc(rt.temporal)+(rt.as_of?(' ('+esc(rt.as_of)+')'):'')+(rt.reason?(' - '+esc(rt.reason)):'')+'</div>';
@@ -409,7 +442,7 @@ function howHtml(r){var t=r.trace||{},rt=r.route||{},cap=r.capability||{},h='';
  if(r.graph_facts&&r.graph_facts.length){h+='<details><summary class="small">graph facts sent to the model</summary><div class="small muted">'+r.graph_facts.map(esc).join('<br>')+'</div></details>';}
  return h+traceHtml(t)+'<details><summary>raw JSON</summary><pre>'+esc(JSON.stringify({route:r.route,trace:r.trace,model:r.model},null,2))+'</pre></details>';}
 function ask(){var q=$('qText').value.trim();if(!q||!S.lib||S.asking)return;S.asking=true;var go=$('qGo'),card=$('ansCard'),lib=S.lib;go.disabled=true;go.textContent='Asking...';card.hidden=false;card.setAttribute('aria-busy','true');
- savedBanner(null);S.selId=null;$('ans').innerHTML='<span class="muted">Retrieving context and asking the model...</span>';$('cits').innerHTML='';$('howBody').innerHTML='';$('howLine').textContent='';$('fp').textContent='';$('modelUsed').textContent='';$('routeLine').textContent='';
+ savedBanner(null);kgReset();S.selId=null;$('ans').innerHTML='<span class="muted">Retrieving context and asking the model...</span>';$('cits').innerHTML='';$('howBody').innerHTML='';$('howLine').textContent='';$('fp').textContent='';$('modelUsed').textContent='';$('routeLine').textContent='';
  var asOf=$('qAsOf').value||null;
  post('/libraries/'+encodeURIComponent(lib)+'/query',{question:q,as_of:asOf,model:S.model||'',runner:S.runner||''}).then(function(r){
   S.last_q=q;if(lib!==S.lib)return;S.selId=r.query_id||null;showResult(r,null);histLoad();

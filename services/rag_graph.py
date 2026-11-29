@@ -250,7 +250,11 @@ class RAGWorkflowManager:
             text = ("The model returned an empty reply, so there is nothing to show. Ask again or pick another model in the selector, "
                     "or, if this is a thinking model, set ENGINE_ASK_REASONING=off in .env.")
         else:
-            await answering.save_chat_turn(ctx, str(msgs[-1].content), text, duration_ms=int((time.perf_counter() - t_gen) * 1000))
+            qid = await answering.save_chat_turn(ctx, str(msgs[-1].content), text, duration_ms=int((time.perf_counter() - t_gen) * 1000))
+            if qid:                                   # the UI's 'View graph' loads the stored graph by this id
+                kgm = (self.retrieval_meta_by_thread.get(state.get("thread_id")) or {}).get("kg")
+                if isinstance(kgm, dict):
+                    kgm["query_id"] = qid
         return {"messages": [AIMessage(content=text)]}
 
     # ------------------------------------------------------------------ v2 retrieval switch
