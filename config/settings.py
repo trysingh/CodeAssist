@@ -149,6 +149,13 @@ class EngineSettings(BaseSettings):
     codex_web_mode: str = Field(default="live", validation_alias=AliasChoices("ENGINE_CODEX_WEB_MODE", "CODEX_WEB_MODE"))
     codex_timeout_s: float = Field(default=300.0, validation_alias=AliasChoices("ENGINE_CODEX_TIMEOUT_S", "CODEX_TIMEOUT_S"))
     codex_max_input_tokens: int = Field(default=100000, validation_alias=AliasChoices("ENGINE_CODEX_MAX_INPUT_TOKENS", "CODEX_MAX_INPUT_TOKENS"))
+    # Google Antigravity CLI ("antigravity" runner, binary `agy`): the user logs in once by running `agy` interactively. *_MODEL empty = the CLI's default.
+    # AGY_MODELS = comma list for the UI picker (empty = built-in list); `agy models` prints the slugs your account may use.
+    agy_bin: str = Field(default="agy", validation_alias=AliasChoices("ENGINE_AGY_BIN", "AGY_BIN"))
+    agy_model: str = Field(default="", validation_alias=AliasChoices("ENGINE_AGY_MODEL", "AGY_MODEL"))
+    agy_models: str = Field(default="", validation_alias=AliasChoices("ENGINE_AGY_MODELS", "AGY_MODELS"))
+    agy_timeout_s: float = Field(default=300.0, validation_alias=AliasChoices("ENGINE_AGY_TIMEOUT_S", "AGY_TIMEOUT_S"))
+    agy_max_input_tokens: int = Field(default=100000, validation_alias=AliasChoices("ENGINE_AGY_MAX_INPUT_TOKENS", "AGY_MAX_INPUT_TOKENS"))
 
     # ---- token mode (services/token_budget.py): spend fewer tokens on paid / remote runners ----
     # "auto" = lean for remote runners (Cloudflare), normal for Ollama. "lean" / "normal" force it. The chat request may override it per question.

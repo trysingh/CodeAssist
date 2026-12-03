@@ -24,6 +24,7 @@ def m():
             core=importlib.import_module("services.runners.cli_core"), rn=importlib.import_module("services.runners"),
             errs=importlib.import_module("services.llm_errors"), base=importlib.import_module("services.runners.base"),
             cc=importlib.import_module("services.runners.claude_code_runner"), cx=importlib.import_module("services.runners.codex_runner"),
+            ag=importlib.import_module("services.runners.antigravity_runner"),
             settings=importlib.import_module("config.settings").settings)
 
 
@@ -31,7 +32,8 @@ def m():
 def _cfg(m, monkeypatch):
     for k, v in dict(llm_runner="ollama", embedding_runner="ollama", claude_code_bin="claude", claude_code_model="", claude_code_timeout_s=300.0,
                      claude_code_max_input_tokens=150000, codex_bin="codex", codex_model="", codex_timeout_s=300.0,
-                     codex_max_input_tokens=100000, llm_model="gemma4:31b-cloud").items():
+                     codex_max_input_tokens=100000, agy_bin="agy", agy_model="", agy_models="", agy_timeout_s=300.0,
+                     agy_max_input_tokens=100000, llm_model="gemma4:31b-cloud").items():
         monkeypatch.setattr(m.settings, k, v, raising=False)
 
 
@@ -447,3 +449,78 @@ def test_telemetry_relabels_with_actual_model(m):
         except Exception:       # emit / ledger side effects are not under test
             pass
         assert cb.model_name == "gpt-5.5" and cb.requested_model == "Default"
+
+
+# ---------------------------------------------------------------- Antigravity (agy)
+AGY_OK = "\n".join([json.dumps({"event": "init", "conversation_id": "c1"}),
+                    json.dumps({"event": "step_update", "usage": {"input_tokens": 1}}),
+                    json.dumps({"event": "result", "result": {"conversation_id": "c1", "status": "SUCCESS", "response": "Hello from agy",
+                                                              "num_turns": 1, "usage": {"input_tokens": 12, "output_tokens": 4, "thinking_tokens": 3,
+                                                                                        "cache_read_tokens": 7, "total_tokens": 19}}})])
+
+
+def test_antigravity_registered_and_listed(m, monkeypatch):
+    assert "antigravity" in m.rn.available_runners()
+    monkeypatch.setattr(m.settings, "agy_bin", "/nonexistent/agy")
+    row = {r["name"]: r for r in m.rn.runner_status()}["antigravity"]
+    assert row["label"] == "Google Antigravity (Agy CLI)" and row["remote"] is True and row["configured"] is False
+    assert row["native_web"] is False and row["timeout_s"] == 300.0 and "agy" in row["error"]
+
+
+def test_antigravity_map_model_and_model_list(m, monkeypatch):
+    r = m.rn.get_runner("antigravity")
+    assert r.map_model("gemma4:31b-cloud") == "default" and r.map_model("gemini-3.1-pro-high") == "gemini-3.1-pro-high"
+    monkeypatch.setattr(m.settings, "agy_model", "gemini-x")
+    assert r.map_model("gemma4:31b-cloud") == "gemini-x"
+    monkeypatch.setattr(m.settings, "agy_models", "a, b")
+    assert asyncio.run(r.list_models()) == ["a", "b", "gemini-x"]
+    with pytest.raises(m.base.RunnerConfigError):
+        r.embeddings()
+
+
+def test_agy_argv_and_prompt_on_stdin(m, tmp_path):
+    argv = m.core.build_agy_argv("agy", "")
+    assert argv[0] == "agy" and "--model" not in argv and "-p" not in argv and "--print" not in argv
+    assert argv[argv.index("--input-format") + 1] == "stream-json" and argv[argv.index("--output-format") + 1] == "stream-json"
+    assert "--dangerously-skip-permissions" not in argv
+    assert m.core.build_agy_argv("agy", "gemini-3.1-pro-high")[-2:] == ["--model", "gemini-3.1-pro-high"]
+    assert "--model" not in m.core.build_agy_argv("agy", "default")
+    argv, stdin = m.core.AgyAdapter("agy", "").build("multi\nline \"sys\"", "SECRET-PROMPT", str(tmp_path))
+    assert not any("SECRET-PROMPT" in x for x in argv) and stdin.endswith("\n") and "\n" not in stdin[:-1]
+    ev = json.loads(stdin)
+    assert ev["event"] == "user" and "SECRET-PROMPT" in ev["message"]["content"] and "multi\nline \"sys\"" in ev["message"]["content"]
+
+
+def test_parse_agy_output(m):
+    reply, err = m.core.parse_agy_output(AGY_OK)
+    assert (reply.text, reply.input_tokens, reply.output_tokens, reply.cache_read_tokens, reply.usage_known, err) == ("Hello from agy", 12, 7, 7, True, "")
+    env = json.dumps({"status": "SUCCESS", "response": "plain envelope", "usage": {"input_tokens": 2, "output_tokens": 1}})
+    assert m.core.parse_agy_output(env)[0].text == "plain envelope"
+    reply, err = m.core.parse_agy_output(json.dumps({"event": "result", "result": {"status": "ERROR", "error": "authentication required"}}))
+    assert reply.text == "" and "authentication required" in err
+    assert m.core.parse_agy_output("just text")[0].text == "just text"
+    assert m.core.parse_agy_output("")[0].text == ""
+
+
+def test_agy_adapter_errors(m, tmp_path):
+    a = m.core.AgyAdapter("agy", "")
+    assert a.parse(m.core.ExecResult(0, AGY_OK, ""), str(tmp_path)).text == "Hello from agy"
+    bad = json.dumps({"event": "result", "result": {"status": "ERROR", "error": "authentication required: run agy"}})
+    with pytest.raises(m.core.CLIRunError) as e:
+        a.parse(m.core.ExecResult(1, bad, ""), str(tmp_path))
+    assert e.value.cli_kind == "auth"
+    with pytest.raises(m.core.CLIRunError):
+        a.parse(m.core.ExecResult(0, "", "some stderr"), str(tmp_path))
+    assert m.core.AgyAdapter("agy", "gemini-x").parse(m.core.ExecResult(0, AGY_OK, ""), str(tmp_path)).actual_model == "gemini-x"
+
+
+@needs_langchain
+def test_cli_chat_model_agy(m):
+    from langchain_core.messages import HumanMessage
+    with stubbed_imports():
+        ex = FakeExec(m.core.ExecResult(0, AGY_OK, ""))
+        llm = _model(m, m.core.AgyAdapter("agy", ""), ex)
+        out = llm.invoke([HumanMessage(content="question")])
+        assert out.content == "Hello from agy" and out.usage_metadata["input_tokens"] == 12
+        argv, stdin, _t, _c = ex.calls[0]
+        assert json.loads(stdin)["message"]["content"].endswith("question") and "--input-format" in argv

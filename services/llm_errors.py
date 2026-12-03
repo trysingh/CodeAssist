@@ -52,7 +52,8 @@ _QUOTA_TEXT = re.compile(r"credit|usage|quota|subscri|upgrade|/plans|neuron|allo
 
 # Subscription runners: (CLI name, how to log in). The app only runs the vendor's CLI; the user logs in there.
 _CLI_RUNNERS = {"claude_code": ("Claude Code", "Run `claude` in a terminal and log in with /login."),
-                "chatgpt_codex": ("Codex", "Run `codex login` in a terminal (Sign in with ChatGPT).")}
+                "chatgpt_codex": ("Codex", "Run `codex login` in a terminal (Sign in with ChatGPT)."),
+                "antigravity": ("Antigravity", "Run `agy` in a terminal once and sign in.")}
 
 
 def is_cloud_model(model: str) -> bool:

@@ -40,7 +40,7 @@ class CLITimeoutError(TimeoutError):
 
 
 _AUTH_RE = re.compile(r"not logged in|please run /login|run /login|\blogin required|invalid api key|authentication[_ ]error|unauthorized|"
-                      r"please (?:log ?in|sign in)|codex login|not signed in|token (?:has )?expired|\b401\b", re.IGNORECASE)
+                      r"please (?:log ?in|sign in)|codex login|not signed in|token (?:has )?expired|authentication required|\b401\b", re.IGNORECASE)
 _QUOTA_RE = re.compile(r"usage limit|rate limit|rate_limit|5-hour|weekly limit|limit reached|quota|too many requests|\b429\b|"
                        r"credits? (?:are |have )?(?:used|exhausted)|resets? (?:at|in)", re.IGNORECASE)
 
@@ -412,6 +412,56 @@ def parse_codex_events(stdout: str) -> Tuple[str, int, int, int, bool, str]:
     return text.strip(), inp, out, cached, known, err
 
 
+# ------------------------------------------------------------------ Antigravity CLI (`agy`)
+def build_agy_argv(binary: str, model: str = "") -> List[str]:
+    """`agy` as a plain completion engine. The prompt goes on STDIN as one stream-json line (`--input-format stream-json`), because a prompt given
+    with -p is an argv string (Windows caps a command line at ~32k chars) and agy drops -p prompts in streaming mode. Streaming input requires
+    streaming output. No --dangerously-skip-permissions: any tool action needs approval, which headless mode cannot get, so it is soft-denied.
+    Kept in one small function: adjust here if an agy release renames a flag."""
+    return [binary, "--input-format", "stream-json", "--output-format", "stream-json"] + (["--model"] + _model_arg(model) if _model_arg(model) else [])
+
+
+def agy_stdin(text: str) -> str:
+    """One user turn as agy's stream-json input: a single JSON line `{"event":"user","message":{"content": ...}}`."""
+    return json.dumps({"event": "user", "message": {"content": text}}, ensure_ascii=False) + "\n"
+
+
+_AGY_FAILED = ("ERROR", "CANCELED", "INTERRUPTED", "INVALID")
+
+
+def parse_agy_output(stdout: str) -> Tuple[CLIReply, str]:
+    """(reply, error text) from `agy --output-format stream-json` (NDJSON, the last {"event":"result","result":{...}} wins) or from the single
+    `--output-format json` envelope. Envelope: {"status","response","error","usage":{"input_tokens","output_tokens","cache_read_tokens",...}}.
+    Unparseable stdout is taken as the reply text."""
+    raw = (stdout or "").strip()
+    env: Optional[Dict[str, Any]] = None
+    try:
+        data: Any = json.loads(raw)
+        if isinstance(data, dict):
+            env = data.get("result") if isinstance(data.get("result"), dict) else data
+    except ValueError:
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(ev, dict) and ev.get("event") == "result" and isinstance(ev.get("result"), dict):
+                env = ev["result"]
+    if env is None:
+        return CLIReply(text=raw if not raw.startswith("{") else ""), ""
+    usage = env.get("usage") if isinstance(env.get("usage"), dict) else {}
+    known = bool(usage)
+    reply = CLIReply(text=str(env.get("response") or "").strip(), input_tokens=_int(usage.get("input_tokens")),
+                     output_tokens=_int(usage.get("output_tokens")) + _int(usage.get("thinking_tokens")),
+                     cache_read_tokens=_int(usage.get("cache_read_tokens")), usage_known=known, raw=env)
+    status = str(env.get("status") or "").upper()
+    err = str(env.get("error") or "") if (env.get("error") or status in _AGY_FAILED) else ""
+    return reply, err or (f"status {status}" if status in _AGY_FAILED else "")
+
+
 class Adapter:
     """How to call one CLI. `build(system, prompt, workdir) -> (argv, stdin)`; `parse(result, workdir) -> CLIReply` (raises CLIRunError)."""
     label = "CLI"
@@ -485,6 +535,24 @@ class CodexAdapter(Adapter):
             except Exception:  # noqa: BLE001 - labelling only
                 actual = ""
         return CLIReply(text=text, input_tokens=inp, output_tokens=out, cache_read_tokens=cached, usage_known=known, actual_model=actual)
+
+
+class AgyAdapter(Adapter):
+    label = "Antigravity CLI"
+    PREAMBLE = CodexAdapter.PREAMBLE        # same contract as Codex: a text completion engine that may only write the app's ACTION lines
+
+    def build(self, system: str, prompt: str, workdir: str) -> Tuple[List[str], str]:
+        body = self.PREAMBLE + (f"SYSTEM INSTRUCTIONS:\n{system}\n\n" if system else "") + prompt
+        return build_agy_argv(self.binary, self.model), agy_stdin(body)
+
+    def parse(self, res: ExecResult, workdir: str) -> CLIReply:
+        reply, err = parse_agy_output(res.stdout)
+        if res.returncode != 0 or (err and not reply.text):
+            raise failure(self.label, res.returncode, err, res.stderr)
+        if not reply.text:
+            raise failure(self.label, res.returncode, res.stderr, "empty reply")
+        reply.actual_model = self.model if self.model not in ("", DEFAULT_MODEL) else ""     # agy's output does not name the model it defaulted to
+        return reply
 
 
 def call_cli(adapter: Adapter, run: Executor, system: str, prompt: str, timeout_s: float) -> Tuple[CLIReply, str]:

@@ -2,6 +2,7 @@
 
 ## v3.2 (unreleased)
 ### Added
+- **Runner `antigravity` (Google Antigravity CLI, `agy`)**: chat through your Antigravity sign-in by running the official `agy` CLI headless (`LLM_RUNNER=antigravity`, or pick "Google Antigravity (Agy CLI)" in the UI runner select; it shows up there by itself). The prompt goes to stdin as stream-json, so no argv length limit; no API key, no token handling, tool actions are soft-denied. New settings `AGY_BIN/_MODEL/_MODELS/_TIMEOUT_S/_MAX_INPUT_TOKENS`. Web search always uses the app path (agy has no switch for its web tool). Docs: `docs/SUBSCRIPTION_RUNNERS.md`. **[unverified against a real `agy`: flags written from the documented headless mode]**. Tests: `tests/test_runners_cli_subscription.py`.
 - **Listen Mode** (`/listen`, ear icon in the header): a silent meeting assistant. It keeps listening (browser speech or the voice STT providers), checkpoints the
   discussion about every 25 s or at once when a question is heard, and fills colour-blind-safe (Okabe-Ito) panels of questions to ask, prepared responses, pending
   actions, alerts and checkpoints. A huge "LISTENING IS OFF" shows when off; every interruption (mic, speech recognition, network, model quota / auth / timeout,

@@ -8,8 +8,8 @@ embedding models are not comparable: changing the embedding runner needs a re-in
 The chat runner can also be picked per request (the UI runner switch): `with runner_scope(name):` makes get_runner() / make_chat() /
 resolve_model() with no name use it. Embeddings IGNORE that scope and always use settings.embedding_runner.
 Add a backend: write a class following base.Runner and call register_runner("name", factory). For any OpenAI-style API subclass
-openai_compat.OpenAICompatRunner (see aistudio_runner.py: ~100 lines). Built in: ollama, cloudflare, aistudio, openai, claude_code, chatgpt_codex
-(the last two run the user's logged-in official CLIs, chat only: docs/SUBSCRIPTION_RUNNERS.md).
+openai_compat.OpenAICompatRunner (see aistudio_runner.py: ~100 lines). Built in: ollama, cloudflare, aistudio, openai, claude_code, chatgpt_codex, antigravity
+(the last three run the user's logged-in official CLIs, chat only: docs/SUBSCRIPTION_RUNNERS.md).
 """
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, List, Optional
 from config.settings import settings
 from services.runners.base import MODEL_NAME, Runner, RunnerConfigError
 from services.runners.aistudio_runner import GoogleAIStudioRunner
+from services.runners.antigravity_runner import AntigravityRunner
 from services.runners.claude_code_runner import ClaudeCodeRunner
 from services.runners.cloudflare_runner import CloudflareRunner
 from services.runners.codex_runner import CodexRunner
@@ -27,7 +28,8 @@ from services.runners.openai_runner import OpenAIRunner
 from services.runners.scope import current_runner_name, current_session_key, runner_scope, session_key, thread_scope
 
 _REGISTRY: Dict[str, Callable[[], Runner]] = {"ollama": OllamaRunner, "cloudflare": CloudflareRunner, "aistudio": GoogleAIStudioRunner,
-                                              "openai": OpenAIRunner, "claude_code": ClaudeCodeRunner, "chatgpt_codex": CodexRunner}
+                                              "openai": OpenAIRunner, "claude_code": ClaudeCodeRunner, "chatgpt_codex": CodexRunner,
+                                              "antigravity": AntigravityRunner}
 
 
 def register_runner(name: str, factory: Callable[[], Runner]) -> None:
