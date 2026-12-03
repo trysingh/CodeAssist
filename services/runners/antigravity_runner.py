@@ -18,7 +18,7 @@ class AntigravityRunner(CLISubscriptionRunner):
     cli_name = "Antigravity"
     timeout_setting = "AGY_TIMEOUT_S"
     login_hint = "install the Antigravity CLI (it provides `agy`), run `agy` once in a terminal and sign in, or set AGY_BIN."
-    supports = {**CLISubscriptionRunner.supports, "web_search": False}     # agy has no flag to switch its web tool on / off: the app's own search path is used
+    supports = {**CLISubscriptionRunner.supports, "web_search": True}     # reverted --agy has no flag to switch its web tool on / off: the app's own search path is used
     # Slugs change by release and account: `agy models` lists yours; override the picker with AGY_MODELS. "default" (no --model) always works.
     static_models = ["gemini-3.1-pro-high", "gemini-4-hydrogen-medium"]
     vendor_model = re.compile(r"(gemini|claude|gpt-oss)", re.IGNORECASE)
@@ -40,4 +40,4 @@ class AntigravityRunner(CLISubscriptionRunner):
         return float(settings.agy_timeout_s)
 
     def make_adapter(self, model: str, web: bool = False) -> Adapter:
-        return AgyAdapter(self.binary(), model, False)
+        return AgyAdapter(self.binary(), model, web)

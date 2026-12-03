@@ -464,7 +464,7 @@ def test_antigravity_registered_and_listed(m, monkeypatch):
     monkeypatch.setattr(m.settings, "agy_bin", "/nonexistent/agy")
     row = {r["name"]: r for r in m.rn.runner_status()}["antigravity"]
     assert row["label"] == "Google Antigravity (Agy CLI)" and row["remote"] is True and row["configured"] is False
-    assert row["native_web"] is False and row["timeout_s"] == 300.0 and "agy" in row["error"]
+    assert row["native_web"] is True and row["timeout_s"] == 300.0 and "agy" in row["error"]
 
 
 def test_antigravity_map_model_and_model_list(m, monkeypatch):

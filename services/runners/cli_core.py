@@ -540,9 +540,11 @@ class CodexAdapter(Adapter):
 class AgyAdapter(Adapter):
     label = "Antigravity CLI"
     PREAMBLE = CodexAdapter.PREAMBLE        # same contract as Codex: a text completion engine that may only write the app's ACTION lines
+    PREAMBLE_WEB = CodexAdapter.PREAMBLE_WEB    # web turn: agy may use its own web search (no flag exists, so only the prompt decides)
 
     def build(self, system: str, prompt: str, workdir: str) -> Tuple[List[str], str]:
-        body = self.PREAMBLE + (f"SYSTEM INSTRUCTIONS:\n{system}\n\n" if system else "") + prompt
+        # body = self.PREAMBLE + (f"SYSTEM INSTRUCTIONS:\n{system}\n\n" if system else "") + prompt
+        body = (self.PREAMBLE_WEB if self.web else self.PREAMBLE) + (f"SYSTEM INSTRUCTIONS:\n{system}\n\n" if system else "") + prompt
         return build_agy_argv(self.binary, self.model), agy_stdin(body)
 
     def parse(self, res: ExecResult, workdir: str) -> CLIReply:
